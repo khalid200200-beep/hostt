@@ -1,0 +1,117 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://deploypilot.local/contracts/manifest.schema.json",
+  "title": "DeployPilot Application Manifest (deploypilot.json)",
+  "description": "Strict allowlist manifest schema for DeployPilot builds. Host commands, volume bind mounts, privileged flags, and arbitrary Docker Compose fields are strictly forbidden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "framework",
+    "runtime",
+    "port",
+    "health_path",
+    "build_profile",
+    "start_profile"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [1]
+    },
+    "framework": {
+      "type": "string",
+      "enum": [
+        "html-static",
+        "react-vite",
+        "node-express",
+        "nextjs",
+        "laravel-mysql"
+      ]
+    },
+    "runtime": {
+      "type": "string",
+      "enum": [
+        "nginx-static-1.27",
+        "node-22",
+        "node-20",
+        "php-8.3-fpm",
+        "php-8.2-fpm"
+      ]
+    },
+    "root_dir": {
+      "type": "string",
+      "default": ".",
+      "pattern": "^(\\.|[a-zA-Z0-9][a-zA-Z0-9_\\-/]{0,60})$"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535
+    },
+    "health_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^/[A-Za-z0-9\\-._~/]*$"
+    },
+    "build_profile": {
+      "type": "string",
+      "enum": [
+        "static-copy",
+        "vite-static-build",
+        "node-lockfile",
+        "nextjs-standalone",
+        "composer-lockfile"
+      ]
+    },
+    "start_profile": {
+      "type": "string",
+      "enum": [
+        "nginx-unprivileged",
+        "nginx-spa-unprivileged",
+        "npm-start",
+        "node-server",
+        "nextjs-server",
+        "php-fpm-nginx-nonroot"
+      ]
+    },
+    "services": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "name"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["postgresql", "mysql", "redis"]
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_\\-]{1,31}$"
+          }
+        }
+      }
+    },
+    "required_env": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+      }
+    },
+    "persistent_paths": {
+      "type": "array",
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^/app/storage/[a-zA-Z0-9_\\-/]{1,64}$"
+      }
+    }
+  }
+}

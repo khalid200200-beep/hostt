@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+>
+    <testsuites>
+        <testsuite name="Unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <testsuite name="Feature">
+            <directory>tests/Feature</directory>
+        </testsuite>
+        <testsuite name="Security">
+            <directory>tests/Security</directory>
+        </testsuite>
+        <testsuite name="Integration">
+            <directory>tests/Integration</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
+    <php>
+        <env name="APP_ENV" value="testing"/>
+        <env name="APP_MAINTENANCE_DRIVER" value="file"/>
+        <env name="BCRYPT_ROUNDS" value="4"/>
+        <env name="BROADCAST_CONNECTION" value="null"/>
+        <env name="CACHE_STORE" value="array"/>
+        <env name="DB_CONNECTION" value="pgsql"/>
+        <env name="DB_HOST" value="127.0.0.1"/>
+        <env name="DB_PORT" value="54329"/>
+        <env name="DB_DATABASE" value="deploypilot_test"/>
+        <env name="DB_USERNAME" value="deploypilot"/>
+        <env name="DB_PASSWORD" value="local_dev_only_not_secret"/>
+        <env name="MAIL_MAILER" value="array"/>
+        <env name="QUEUE_CONNECTION" value="sync"/>
+        <env name="SESSION_DRIVER" value="array"/>
+        <env name="DEPLOYPILOT_PROVIDER" value="mock"/>
+        <env name="DEPLOYPILOT_AI_PROVIDER" value="mock"/>
+        <env name="DEPLOYPILOT_BILLING_MODE" value="sandbox"/>
+        <env name="DEPLOYPILOT_DNS_MODE" value="sandbox"/>
+        <env name="DEPLOYPILOT_WEBHOOK_SECRET_SANDBOX" value="test_webhook_secret_key"/>
+        <env name="DEPLOYPILOT_WORKER_HMAC_SECRET" value="test_worker_hmac_secret"/>
+    </php>
+</phpunit>

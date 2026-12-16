@@ -1,0 +1,3 @@
+#!/usr/bin/env php
+<?php
+// Synthetic artisan entrypoint marker (never executed during analysis)

@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "framework": "node-express",
+  "runtime": "node-22",
+  "root_dir": ".",
+  "port": 3000,
+  "health_path": "/health",
+  "build_profile": "node-lockfile",
+  "start_profile": "npm-start",
+  "services": [{"type": "postgresql", "name": "main"}],
+  "required_env": ["DATABASE_URL"],
+  "persistent_paths": []
+}

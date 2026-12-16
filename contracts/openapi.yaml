@@ -1,0 +1,488 @@
+openapi: 3.1.0
+info:
+  title: DeployPilot Control Plane API
+  version: 1.0.0
+  summary: Secure managed deployment API for AI coding agents and customer dashboards
+  description: |
+    Official REST API v1 contract for DeployPilot (MVP).
+    - All responses return JSON with `request_id` and `X-Request-Id`.
+    - Error responses follow `{ "request_id": "...", "error": { "code": "...", "message": "..." } }`.
+    - Agent tokens (`dp_agt_*`) are short-lived, stored as opaque SHA-256 hashes, strictly scoped to a single paired project, and forbidden from reading/writing secrets, managing billing, or modifying domains/databases.
+    - Customer curl Example (Exchange Approved Pairing Code):
+      ```bash
+      curl -sS -X POST "$API_BASE/agent-sessions/exchange" \
+        -H "Content-Type: application/json" \
+        -d '{"session_id":"<UUID>","pairing_code":"dp_pair_<ONE_TIME_CODE>"}'
+      ```
+servers:
+  - url: /api/v1
+    description: DeployPilot API v1 Base
+security:
+  - BearerAuth: []
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Short-lived project-scoped agent token (`dp_agt_*`) or customer session token (`dp_usr_*`).
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [request_id, error]
+      properties:
+        request_id:
+          type: string
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: [object, "null"]
+    ProjectCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        subdomain_prefix:
+          type: [string, "null"]
+        framework:
+          type: [string, "null"]
+          enum: [html-static, react-vite, node-express, nextjs, laravel-mysql, auto, null]
+        deploy_method:
+          type: string
+          enum: [agent, zip]
+    DeploymentCreateRequest:
+      type: object
+      required: [artifact_id, idempotency_key]
+      properties:
+        artifact_id:
+          type: string
+          format: uuid
+        analysis_id:
+          type: [string, "null"]
+          format: uuid
+        idempotency_key:
+          type: string
+          minLength: 8
+          maxLength: 128
+        approve_db_migrations:
+          type: boolean
+          default: false
+paths:
+  /projects:
+    get:
+      summary: List workspace projects (or paired project for agent token)
+      operationId: listProjects
+      responses:
+        "200":
+          description: List of projects
+        "401":
+          description: Unauthenticated
+    post:
+      summary: Create a new project within workspace plan quota
+      operationId: createProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectCreateRequest"
+      responses:
+        "201":
+          description: Project created with HTTPS platform subdomain
+        "403":
+          description: Forbidden (e.g. agent token or viewer role)
+        "429":
+          description: Plan project quota exceeded
+  /projects/{project}:
+    get:
+      summary: Retrieve project configuration, active release, and non-secret env fingerprints
+      operationId: getProject
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Project details (never includes raw secret values)
+        "403":
+          description: Cross-tenant or cross-project access denied
+  /projects/{project}/agent-sessions:
+    get:
+      summary: List pairing sessions for a project
+      operationId: listAgentSessions
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Agent sessions list
+    post:
+      summary: Generate a short-lived agent pairing session and dynamic non-secret prompt
+      operationId: createAgentSession
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Pairing session created in pending_approval state
+        "403":
+          description: Forbidden
+  /agent-sessions/{session}/approve:
+    post:
+      summary: Approve a pending agent pairing session from the customer dashboard
+      operationId: approveAgentSession
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Session approved for one-time exchange
+        "409":
+          description: Expired, revoked, or already exchanged
+  /agent-sessions/exchange:
+    post:
+      summary: Exchange an approved one-time pairing code for a short-lived project-scoped token
+      operationId: exchangeAgentSession
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id, pairing_code]
+              properties:
+                session_id:
+                  type: string
+                  format: uuid
+                pairing_code:
+                  type: string
+      responses:
+        "200":
+          description: Scoped opaque bearer token issued
+        "401":
+          description: Invalid, expired, or revoked code
+        "409":
+          description: Awaiting approval or code already exchanged
+  /agent-sessions/{session}:
+    delete:
+      summary: Revoke an agent session and immediately invalidate its access tokens
+      operationId: revokeAgentSession
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Session and associated tokens revoked
+  /projects/{project}/uploads:
+    post:
+      summary: Authorize a size-capped upload session and obtain a short-lived signed upload URL
+      operationId: authorizeUpload
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Signed upload URL issued
+  /uploads/{upload}/complete:
+    post:
+      summary: Verify uploaded archive size, SHA-256 digest, ZIP quarantine security, and lock immutable artifact
+      operationId: completeUpload
+      parameters:
+        - name: upload
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Quarantine passed and unified immutable Artifact created
+        "422":
+          description: Quarantine rejected malicious or malformed archive
+  /projects/{project}/analyses:
+    post:
+      summary: Run deterministic zero-execution framework detection and manifest validation on an artifact
+      operationId: startAnalysis
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "202":
+          description: Analysis completed/accepted
+        "422":
+          description: Manifest schema or detection error
+  /analyses/{analysis}:
+    get:
+      summary: Get analysis result, build plan, and missing environment variable keys
+      operationId: getAnalysis
+      parameters:
+        - name: analysis
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Analysis report
+  /projects/{project}/deployments:
+    post:
+      summary: Schedule an idempotent deployment from a validated artifact and approved build plan
+      operationId: createDeployment
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeploymentCreateRequest"
+      responses:
+        "202":
+          description: Deployment accepted into unified state machine
+        "409":
+          description: Project lock conflict, missing configuration, or unapproved DB migration
+        "429":
+          description: Server admission threshold or plan quota exceeded
+  /deployments/{deployment}:
+    get:
+      summary: Retrieve real deployment lifecycle state and release digest
+      operationId: getDeployment
+      parameters:
+        - name: deployment
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Deployment status
+  /deployments/{deployment}/logs:
+    get:
+      summary: Fetch secret-redacted deployment logs with cursor pagination
+      operationId: getDeploymentLogs
+      parameters:
+        - name: deployment
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Redacted log stream with next_cursor
+  /deployments/{deployment}/cancel:
+    post:
+      summary: Safely cancel an active non-terminal deployment
+      operationId: cancelDeployment
+      parameters:
+        - name: deployment
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Deployment cancelled safely
+        "409":
+          description: Deployment already terminal
+  /projects/{project}/rollback:
+    post:
+      summary: Roll back application image to a previously verified release digest (does not roll back DB data)
+      operationId: rollbackProject
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_release_id, acknowledge_db_not_rolled_back]
+              properties:
+                target_release_id:
+                  type: string
+                  format: uuid
+                acknowledge_db_not_rolled_back:
+                  type: boolean
+      responses:
+        "202":
+          description: Rollback executed and verified
+  /projects/{project}/databases:
+    post:
+      summary: Provision a managed template database instance within plan quota
+      operationId: createDatabase
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Database provisioned
+        "429":
+          description: Database quota exceeded
+  /projects/{project}/environment/{key}:
+    put:
+      summary: Store or rotate an encrypted environment variable without echoing its value
+      operationId: putEnvironmentSecret
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value:
+                  type: string
+                is_secret:
+                  type: boolean
+                  default: true
+      responses:
+        "200":
+          description: Encrypted secret stored (returns fingerprint only, never raw value)
+    delete:
+      summary: Remove an environment variable key
+      operationId: deleteEnvironmentSecret
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Variable removed
+  /projects/{project}/domains:
+    post:
+      summary: Register an external custom domain for TXT ownership verification
+      operationId: registerDomain
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "201":
+          description: Domain challenge created
+  /domains/{domain}/verify:
+    post:
+      summary: Verify DNS TXT ownership record and trigger TLS issuance
+      operationId: verifyDomain
+      parameters:
+        - name: domain
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Verification status updated
+  /projects/{project}/restart:
+    post:
+      summary: Rate-limited restart of the live application container
+      operationId: restartProject
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Application restarted
+  /billing/webhooks/{provider}:
+    post:
+      summary: Receive HMAC-signed idempotent payment webhook event
+      operationId: handleBillingWebhook
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Webhook processed idempotently
+        "401":
+          description: Invalid webhook signature or timestamp skew

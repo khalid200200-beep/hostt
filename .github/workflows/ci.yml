@@ -1,0 +1,73 @@
+name: DeployPilot CI
+
+# Security Hardening per GitHub Actions Secure Use Reference:
+# - Never runs on self-hosted runners for untrusted code
+# - Least-privilege GITHUB_TOKEN permissions (contents: read)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: deploypilot_test
+          POSTGRES_USER: deploypilot
+          POSTGRES_PASSWORD: ci_only_ephemeral_password
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 63799:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: pdo_pgsql, pgsql, redis, zip, intl, bcmath, mbstring
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Dependencies
+        run: |
+          composer install --no-interaction --prefer-dist
+          npm ci
+
+      - name: Frontend Typecheck, Build & Vitest
+        run: |
+          npm run typecheck
+          npm run build
+          npm run test:ui
+
+      - name: Backend Unit, Feature, Security & Integration Gates
+        env:
+          DB_PASSWORD: ci_only_ephemeral_password
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan test

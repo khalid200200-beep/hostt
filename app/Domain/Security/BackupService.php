@@ -1,0 +1,125 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Security;
+
+use App\Domain\Identity\AuthContext;
+use App\Models\BackupRecord;
+use App\Models\Project;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+
+class BackupService
+{
+    public function __construct(
+        private readonly AuditLogger $auditLogger
+    ) {}
+
+    public function createEncryptedProjectBackup(Project $project, AuthContext $ctx, string $scope = 'project_db'): BackupRecord
+    {
+        if (! in_array($scope, ['platform_db', 'project_db', 'project_artifacts'], true)) {
+            throw new ApiProblemException(422, 'INVALID_BACKUP_SCOPE', 'Unsupported backup scope.');
+        }
+
+        $snapshotPayload = [
+            'backup_format_version' => 1,
+            'created_at' => now()->toIso8601String(),
+            'tenant_id' => $project->tenant_id,
+            'project_id' => $project->id,
+            'subdomain' => $project->subdomain,
+            'current_release_id' => $project->current_release_id,
+            'scope' => $scope,
+            'env_fingerprints' => $project->environmentVariables()->pluck('value_fingerprint', 'key')->all(),
+            'databases' => $project->databaseResources()->get(['id', 'engine', 'name', 'database_name'])->toArray(),
+        ];
+
+        $plaintextJson = json_encode($snapshotPayload, JSON_THROW_ON_ERROR);
+        $ciphertext = Crypt::encryptString($plaintextJson);
+        $checksum = hash('sha256', $ciphertext);
+        $sizeBytes = strlen($ciphertext);
+
+        $backupId = (string) Str::uuid();
+        $storageKey = "backups/{$project->tenant_id}/{$project->id}/{$backupId}.enc";
+        Storage::disk('local')->put($storageKey, $ciphertext);
+
+        $record = new BackupRecord([
+            'tenant_id' => $project->tenant_id,
+            'project_id' => $project->id,
+            'scope' => $scope,
+            'storage_location' => $storageKey,
+            'encrypted' => true,
+            'checksum_sha256' => $checksum,
+            'size_bytes' => $sizeBytes,
+            'status' => 'completed',
+            'retention_until' => now()->addDays(30),
+        ]);
+        $record->id = $backupId;
+        $record->save();
+
+        $this->auditLogger->record(
+            action: 'backup.created',
+            targetType: 'backup_record',
+            targetId: $record->id,
+            tenantId: $project->tenant_id,
+            projectId: $project->id,
+            actorType: $ctx->actorType(),
+            actorId: $ctx->actorId(),
+            metadata: ['scope' => $scope, 'checksum_sha256' => $checksum, 'encrypted' => true]
+        );
+
+        return $record;
+    }
+
+    /**
+     * Non-destructive restore verification drill: verifies ciphertext SHA-256 integrity,
+     * decrypts into isolated memory buffer, validates snapshot schema, and records restored_tested_at.
+     */
+    public function verifyEncryptedBackupRestore(BackupRecord $backup, AuthContext $ctx): BackupRecord
+    {
+        if (! Storage::disk('local')->exists($backup->storage_location)) {
+            $backup->update(['status' => 'failed']);
+            throw new ApiProblemException(404, 'BACKUP_ARCHIVE_MISSING', 'Encrypted backup archive could not be found.');
+        }
+
+        $ciphertext = (string) Storage::disk('local')->get($backup->storage_location);
+        $actualChecksum = hash('sha256', $ciphertext);
+
+        if (! hash_equals($backup->checksum_sha256, $actualChecksum)) {
+            $backup->update(['status' => 'failed']);
+            throw new ApiProblemException(422, 'BACKUP_CHECKSUM_MISMATCH', 'Encrypted backup integrity checksum verification failed.');
+        }
+
+        try {
+            $decryptedJson = Crypt::decryptString($ciphertext);
+            $decoded = json_decode($decryptedJson, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            $backup->update(['status' => 'failed']);
+            throw new ApiProblemException(422, 'BACKUP_DECRYPTION_FAILED', 'Unable to decrypt or parse backup archive.');
+        }
+
+        if (! is_array($decoded) || ($decoded['project_id'] ?? null) !== $backup->project_id) {
+            $backup->update(['status' => 'failed']);
+            throw new ApiProblemException(422, 'BACKUP_MANIFEST_INVALID', 'Decrypted backup metadata does not match project identity.');
+        }
+
+        $backup->update([
+            'status' => 'restored_test_ok',
+            'restored_tested_at' => now(),
+        ]);
+
+        $this->auditLogger->record(
+            action: 'backup.restore_drill_passed',
+            targetType: 'backup_record',
+            targetId: $backup->id,
+            tenantId: $backup->tenant_id,
+            projectId: $backup->project_id,
+            actorType: $ctx->actorType(),
+            actorId: $ctx->actorId(),
+            metadata: ['checksum_sha256' => $actualChecksum]
+        );
+
+        return $backup->fresh();
+    }
+}

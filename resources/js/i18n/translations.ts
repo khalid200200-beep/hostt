@@ -1,0 +1,90 @@
+import { Locale, UiMode } from '../types/deploypilot';
+
+export const translations = {
+    ar: {
+        brand: 'DeployPilot',
+        sandboxBadge: 'وضع التطوير المحلي / Sandbox',
+        navDashboard: 'مشاريعي',
+        navNewProject: 'مشروع جديد',
+        navDocs: 'توثيق API',
+        navAdmin: 'لوحة المدير',
+        navLogin: 'تسجيل الدخول',
+        navRegister: 'إنشاء حساب',
+        navLogout: 'خروج',
+        modeBeginner: 'وضع مبسّط',
+        modeAdvanced: 'وضع متقدم',
+        switchLang: 'English',
+        verifyEmailBanner: 'بريدك الإلكتروني غير مؤكد بعد.',
+        verifyEmailBtn: 'تأكيد البريد (بيئة محلية)',
+        heroTitle: 'انشر مشاريع الذكاء الاصطناعي بأمان عبر تلقينة الوكيل أو رفع ملف ZIP',
+        heroSubtitle: 'منصة نشر مدارة باللغتين العربية والإنجليزية مع فحص حجر أمني لملفات ZIP، قوالب حاويات معزولة، سجلات منقحة من الأسرار، واستعادة فورية للإصدارات.',
+        ctaStart: 'ابدأ مجانًا (تحليل تجريبي)',
+        ctaDocs: 'استعرض عقد OpenAPI',
+        pathAgentTitle: 'المسار الأول: نشر عبر تلقينة الوكيل (Agent Deploy)',
+        pathAgentDesc: 'انسخ تلقينة ديناميكية خالية من المفاتيح الدائمة، وافق على جلسة الاقتران في لوحتك، ودع وكيلك يرفع وينشر ضمن حدود مشروعك فقط.',
+        pathZipTitle: 'المسار الثاني: رفع ZIP المؤمّن (ZIP Deploy)',
+        pathZipDesc: 'ارفع أرشيف مشروعك عبر رابط موقع قصير العمر؛ نفحصه ضد Zip Slip والـ Symlinks والأسرار دون تشغيل أي كود قبل اعتماد خطة البناء.',
+        plansHeading: 'باقات اختبار السوق (افتراضية غير نهائية - Sandbox)',
+        plansDisclaimer: 'تنبيه: هذه أسعار وحدود تجريبية لاختبار السوق محليًا وليست التزام SLA تجاريًا قبل عزل خوادم التشغيل.',
+        supportedFrameworks: 'الأطر المدعومة والمختبرة في النسخة الأولى',
+        faqHeading: 'الأسئلة الشائعة',
+        emptyProjects: 'لا توجد مشاريع في مساحتك حتى الآن. أنشئ مشروعك الأول للبدء بالتحليل التجريبي أو النشر.',
+    },
+    en: {
+        brand: 'DeployPilot',
+        sandboxBadge: 'Local Dev / Sandbox Mode',
+        navDashboard: 'Projects',
+        navNewProject: 'New Project',
+        navDocs: 'API Contract',
+        navAdmin: 'Admin Console',
+        navLogin: 'Sign In',
+        navRegister: 'Create Account',
+        navLogout: 'Sign Out',
+        modeBeginner: 'Simple Mode',
+        modeAdvanced: 'Advanced Mode',
+        switchLang: 'العربية',
+        verifyEmailBanner: 'Your email address is not verified yet.',
+        verifyEmailBtn: 'Verify Email (Local Sandbox)',
+        heroTitle: 'Deploy AI-Built Apps Safely via Coding Agent Prompt or Quarantined ZIP Upload',
+        heroSubtitle: 'Bilingual managed deployment control plane featuring non-executing ZIP security quarantine, isolated container templates, secret-redacted logs, and digest-pinned rollbacks.',
+        ctaStart: 'Start Free Trial Analysis',
+        ctaDocs: 'View OpenAPI Contract',
+        pathAgentTitle: 'Path 1: Agent Deploy (Zero Permanent Keys)',
+        pathAgentDesc: 'Generate a dynamic prompt, approve the one-time pairing request in your dashboard, and let your AI coding agent deploy strictly within project scope.',
+        pathZipTitle: 'Path 2: Quarantined ZIP Deploy',
+        pathZipDesc: 'Upload via short-lived signed URLs; archives pass Zip Slip, symlink, zip-bomb, and secret checks without code execution before plan approval.',
+        plansHeading: 'Market-Test Plans (Provisional Sandbox Tiers)',
+        plansDisclaimer: 'Notice: Provisional market-test quotas and sandbox pricing—not a commercial SLA prior to isolated multi-tenant VM runtime deployment.',
+        supportedFrameworks: 'Verified MVP Frameworks',
+        faqHeading: 'Frequently Asked Questions',
+        emptyProjects: 'No projects in your workspace yet. Create your first project to run free trial analysis or deploy.',
+    },
+} as const;
+
+export function formatDeploymentState(state: string, locale: Locale, uiMode: UiMode): string {
+    if (uiMode === 'advanced') {
+        return state;
+    }
+
+    const labels: Record<string, { ar: string; en: string }> = {
+        CREATED: { ar: 'تم الإنشاء', en: 'Created' },
+        UPLOADING: { ar: 'جاري الرفع', en: 'Uploading' },
+        QUARANTINED: { ar: 'في الحجر الأمني', en: 'Security Quarantine' },
+        VALIDATING: { ar: 'فحص سلامة الملفات', en: 'Validating Files' },
+        ANALYZING: { ar: 'تحليل نوع التطبيق', en: 'Detecting App Type' },
+        NEEDS_CONFIGURATION: { ar: 'بانتظار إدخال الأسرار', en: 'Waiting for Secrets' },
+        READY: { ar: 'جاهز للنشر', en: 'Ready to Deploy' },
+        QUEUED: { ar: 'في طابور النشر', en: 'In Queue' },
+        BUILDING: { ar: 'جاري تجهيز النسخة', en: 'Building App' },
+        SCANNING: { ar: 'فحص أمان الحاوية', en: 'Security Scan' },
+        STARTING: { ar: 'بدء تشغيل النسخة', en: 'Starting App' },
+        HEALTH_CHECK: { ar: 'اختبار استجابة الموقع', en: 'Checking Site Health' },
+        LIVE: { ar: 'يعمل الآن بنجاح', en: 'Live & Healthy' },
+        FAILED: { ar: 'توقف بسبب خطأ', en: 'Deployment Failed' },
+        CANCELLED: { ar: 'تم الإلغاء', en: 'Cancelled' },
+        ROLLING_BACK: { ar: 'جاري استعادة نسخة سابقة', en: 'Restoring Previous Version' },
+        SUSPENDED: { ar: 'موقوف مؤقتًا', en: 'Suspended' },
+    };
+
+    return labels[state]?.[locale] ?? state;
+}

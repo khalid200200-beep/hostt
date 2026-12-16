@@ -1,0 +1,17 @@
+# DeployPilot Isolated Restricted Deployment Worker Container
+# Runs as unprivileged UID 65532 with dropped capabilities and no-new-privileges
+FROM php:8.3-cli-alpine
+RUN apk add --no-cache libzip-dev \
+    && docker-php-ext-install zip
+
+WORKDIR /srv/deploypilot
+COPY deployment-worker ./deployment-worker
+COPY templates ./templates
+
+RUN addgroup -g 65532 -S dpworker \
+    && adduser -u 65532 -S dpworker -G dpworker \
+    && mkdir -p /tmp/deploypilot-worker /tmp/deploypilot-gateway \
+    && chown -R 65532:65532 /srv/deploypilot /tmp/deploypilot-worker /tmp/deploypilot-gateway
+
+USER 65532:65532
+CMD ["php", "-v"]
