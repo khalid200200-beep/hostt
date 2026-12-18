@@ -10,13 +10,30 @@ class ZipQuarantineValidator
 {
     private const INSPECTABLE_METADATA_BASENAMES = [
         'deploypilot.json',
+        'Dockerfile',
+        'docker-compose.yml',
+        'docker-compose.yaml',
         'package.json',
         'package-lock.json',
         'pnpm-lock.yaml',
         'yarn.lock',
+        'angular.json',
         'composer.json',
         'composer.lock',
         'artisan',
+        'wp-config.php',
+        'wp-config-sample.php',
+        'wp-login.php',
+        'requirements.txt',
+        'pyproject.toml',
+        'manage.py',
+        'main.py',
+        'app.py',
+        'wsgi.py',
+        'go.mod',
+        'main.go',
+        'pom.xml',
+        'Program.cs',
         'index.html',
         '.env.example',
         'vite.config.ts',
@@ -186,6 +203,16 @@ class ZipQuarantineValidator
 
                 $entries[] = $normalized;
 
+                // Reject unrestricted Docker Compose files attempting privileged/host escapes
+                if (in_array($lowerBase, ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'], true)) {
+                    return $this->reject(
+                        $compressedBytes,
+                        $sha256,
+                        'ZIP_UNRESTRICTED_COMPOSE_FORBIDDEN',
+                        "Unrestricted Docker Compose file '{$normalized}' is forbidden. Declare multi-service components in deploypilot.json instead."
+                    );
+                }
+
                 // Scan small text files (<= 128 KiB) in memory for leaked private keys or live secret keys
                 if ($entrySize > 0 && $entrySize <= 131072 && $this->isScannableTextExtension($ext, $lowerBase)) {
                     $content = $zip->getFromIndex($i, 131072);
@@ -200,7 +227,7 @@ class ZipQuarantineValidator
                             );
                         }
 
-                        if (in_array($basename, self::INSPECTABLE_METADATA_BASENAMES, true) && count($metadataFiles) < 40) {
+                        if ((in_array($basename, self::INSPECTABLE_METADATA_BASENAMES, true) || $ext === 'csproj') && count($metadataFiles) < 80) {
                             $metadataFiles[$normalized] = $content;
                         }
                     }
@@ -228,12 +255,13 @@ class ZipQuarantineValidator
 
     private function isScannableTextExtension(string $ext, string $lowerBase): bool
     {
-        if (in_array($lowerBase, ['artisan', '.env.example', 'dockerfile'], true)) {
+        if (in_array($lowerBase, ['artisan', '.env.example', 'dockerfile', 'go.mod'], true)) {
             return true;
         }
 
         return in_array($ext, [
             'json', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'php', 'html', 'css', 'yml', 'yaml', 'toml', 'md', 'pem', 'key', 'env', 'conf', 'lock',
+            'py', 'go', 'xml', 'csproj', 'cs', 'java', 'txt', 'mod',
         ], true);
     }
 

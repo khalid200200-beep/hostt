@@ -17,6 +17,9 @@
         <testsuite name="Integration">
             <directory>tests/Integration</directory>
         </testsuite>
+        <testsuite name="RealDocker">
+            <directory>tests/RealDocker</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -44,5 +47,7 @@
         <env name="DEPLOYPILOT_DNS_MODE" value="sandbox"/>
         <env name="DEPLOYPILOT_WEBHOOK_SECRET_SANDBOX" value="test_webhook_secret_key"/>
         <env name="DEPLOYPILOT_WORKER_HMAC_SECRET" value="test_worker_hmac_secret"/>
+        <env name="DEPLOYPILOT_MIN_MEM_AVAILABLE_MB" value="3072"/>
+        <env name="DEPLOYPILOT_MIN_DISK_FREE_GB" value="25"/>
     </php>
 </phpunit>

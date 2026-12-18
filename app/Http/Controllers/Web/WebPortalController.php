@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Web;
 
+use App\Domain\Security\SecretRedactor;
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
 use App\Models\BackupRecord;
 use App\Models\Plan;
 use App\Models\Project;
@@ -16,6 +18,10 @@ use Inertia\Response;
 
 class WebPortalController extends Controller
 {
+    public function __construct(
+        private readonly SecretRedactor $redactor
+    ) {}
+
     public function landing(): Response
     {
         return Inertia::render('Landing', [
@@ -57,7 +63,7 @@ class WebPortalController extends Controller
         $tenant = $user->resolveActiveTenant();
 
         $projects = $tenant
-            ? $tenant->projects()->with(['currentRelease', 'domains'])->latest()->get()
+            ? $tenant->projects()->with(['currentRelease', 'domains', 'services'])->latest()->get()
             : [];
 
         return Inertia::render('Dashboard', [
@@ -84,9 +90,22 @@ class WebPortalController extends Controller
         }
 
         $tenant = $project->tenant;
+        $auditLogs = AuditLog::query()
+            ->where('project_id', $project->id)
+            ->orderByDesc('id')
+            ->limit(25)
+            ->get()
+            ->map(fn (AuditLog $log) => [
+                'id' => $log->id,
+                'action' => $log->action,
+                'actor_type' => $log->actor_type,
+                'target_type' => $log->target_type,
+                'metadata' => $this->redactor->redactArray((array) ($log->metadata ?? [])),
+                'created_at' => $log->created_at?->toIso8601String(),
+            ]);
 
         return Inertia::render('ProjectShow', [
-            'project' => $project->load(['currentRelease', 'domains', 'databaseResources']),
+            'project' => $project->load(['currentRelease', 'domains', 'databaseResources', 'services', 'persistentVolumes']),
             'environmentVariables' => $project->environmentVariables()
                 ->orderBy('key')
                 ->get(['id', 'project_id', 'key', 'value_fingerprint', 'is_secret', 'updated_at']),
@@ -99,6 +118,8 @@ class WebPortalController extends Controller
             'deployments' => $project->deployments()->with(['release', 'previousRelease'])->latest()->limit(15)->get(),
             'releases' => $project->releases()->orderByDesc('version_number')->limit(20)->get(),
             'backups' => BackupRecord::query()->where('project_id', $project->id)->latest()->limit(15)->get(),
+            'metrics' => $project->resourceMetrics()->orderByDesc('id')->limit(30)->get(),
+            'securityAuditLogs' => $auditLogs,
             'plans' => Plan::query()->where('is_active', true)->orderBy('price_monthly_sar')->get(),
             'invoices' => $tenant->invoices()->latest()->limit(10)->get(),
             'initialTab' => (string) $request->query('tab', 'overview'),

@@ -99,4 +99,9 @@ class MockDeploymentProvider implements DeploymentProviderInterface
     {
         // Mock start/stop/restart runtime hook
     }
+
+    public function destroyProjectResources(Project $project): array
+    {
+        return ['removed_containers' => 0, 'removed_volumes' => 0, 'removed_images' => 0, 'network_removed' => true];
+    }
 }

@@ -97,6 +97,18 @@ class IsolatedWorkerDockerProvider implements DeploymentProviderInterface
         ]);
     }
 
+    public function destroyProjectResources(Project $project): array
+    {
+        $resp = $this->invokeRestrictedWorker([
+            'operation' => 'destroy_project',
+            'real_docker' => false,
+            'project_id' => $project->id,
+            'nginx_sites_dir' => (string) config('deploypilot.worker.nginx_sites_dir', storage_path('app/gateway-configs')),
+        ]);
+
+        return (array) ($resp['result'] ?? []);
+    }
+
     /**
      * Invoke deployment-worker/worker.php as a separate restricted child process using array argv (no shell!) and HMAC-signed payload.
      *

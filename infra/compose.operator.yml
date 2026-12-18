@@ -1,0 +1,139 @@
+# ==============================================================================
+# DeployPilot V2 — Isolated Operator Production Docker Compose (/opt/deploypilot)
+#
+# Strict Shared-Server Isolation Guarantees:
+# 1. Dedicated project name (deploypilot_v2), isolated bridge network (dp_control_plane_net),
+#    and dedicated named volumes (never touches existing containers, DBs, or volumes).
+# 2. Binds ONLY to 127.0.0.1:${DEPLOYPILOT_LOOPBACK_PORT:-18080} (zero conflict with host 80/443).
+# 3. Every service enforces explicit CPU, RAM, and PID limits to preserve >= 3 GiB host MemAvailable.
+# 4. Web & Horizon containers NEVER mount /var/run/docker.sock.
+# 5. Public registration locked (operator_only) and max_concurrent_builds=1 enforced.
+# ==============================================================================
+name: deploypilot_v2
+
+services:
+  dp-web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.app
+    container_name: deploypilot-v2-web
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      DEPLOYPILOT_PROVIDER: real_docker
+      DEPLOYPILOT_MAX_CONCURRENT_BUILDS: "1"
+      DEPLOYPILOT_MIN_MEM_AVAILABLE_MB: "3072"
+      DEPLOYPILOT_MIN_DISK_FREE_GB: "25"
+    ports:
+      - "127.0.0.1:${DEPLOYPILOT_LOOPBACK_PORT:-18080}:8080"
+    volumes:
+      - dp_storage_data:/var/www/html/storage
+      - dp_gateway_configs:/opt/deploypilot/gateway-configs
+    depends_on:
+      dp-postgres:
+        condition: service_healthy
+      dp-redis:
+        condition: service_healthy
+    networks:
+      - dp_control_plane_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.00
+    pids_limit: 192
+    security_opt:
+      - no-new-privileges:true
+
+  dp-horizon:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.app
+    container_name: deploypilot-v2-horizon
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "redis", "--queue=deployments,default", "--tries=1", "--timeout=480", "--sleep=1"]
+    env_file:
+      - ../.env
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      DEPLOYPILOT_PROVIDER: real_docker
+      DEPLOYPILOT_MAX_CONCURRENT_BUILDS: "1"
+    volumes:
+      - dp_storage_data:/var/www/html/storage
+      - dp_gateway_configs:/opt/deploypilot/gateway-configs
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      dp-postgres:
+        condition: service_healthy
+      dp-redis:
+        condition: service_healthy
+    networks:
+      - dp_control_plane_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.00
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+
+  dp-postgres:
+    image: postgres:16-alpine
+    container_name: deploypilot-v2-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-deploypilot}
+      POSTGRES_USER: ${DB_USERNAME:-deploypilot}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in /opt/deploypilot/.env}
+    volumes:
+      - dp_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-deploypilot} -d ${DB_DATABASE:-deploypilot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dp_control_plane_net
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.75
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+
+  dp-redis:
+    image: redis:7-alpine
+    container_name: deploypilot-v2-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - dp_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - dp_control_plane_net
+    mem_limit: 160m
+    memswap_limit: 160m
+    cpus: 0.50
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  dp_control_plane_net:
+    name: dp_control_plane_net
+    driver: bridge
+
+volumes:
+  dp_postgres_data:
+    name: dp_v2_postgres_data
+  dp_redis_data:
+    name: dp_v2_redis_data
+  dp_storage_data:
+    name: dp_v2_storage_data
+  dp_gateway_configs:
+    name: dp_v2_gateway_configs

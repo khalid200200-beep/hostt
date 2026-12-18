@@ -12,6 +12,16 @@ export default defineConfig({
         tailwindcss(),
         react(),
     ],
+    build: {
+        rollupOptions: {
+            output: {
+                manualChunks: {
+                    vendor: ['react', 'react-dom', '@inertiajs/react', 'axios'],
+                    icons: ['lucide-react'],
+                },
+            },
+        },
+    },
     test: {
         environment: 'jsdom',
         globals: true,

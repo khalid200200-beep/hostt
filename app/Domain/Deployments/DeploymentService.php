@@ -8,6 +8,7 @@ use App\Domain\Identity\AuthContext;
 use App\Domain\Security\ApiProblemException;
 use App\Domain\Security\AuditLogger;
 use App\Domain\Security\SecretRedactor;
+use App\Infrastructure\AI\AIProviderInterface;
 use App\Infrastructure\Providers\DeploymentProviderInterface;
 use App\Infrastructure\Queue\ExecuteDeploymentJob;
 use App\Models\Analysis;
@@ -15,6 +16,7 @@ use App\Models\Artifact;
 use App\Models\BackupRecord;
 use App\Models\Deployment;
 use App\Models\Project;
+use App\Models\ProjectServiceModel;
 use App\Models\Release;
 use App\Models\ResourceReservation;
 use App\Models\Server;
@@ -33,12 +35,10 @@ class DeploymentService
         private readonly DeploymentProviderInterface $provider,
         private readonly SecretRedactor $redactor,
         private readonly AuditLogger $auditLogger,
+        private readonly ServerTelemetryService $telemetryService,
+        private readonly AIProviderInterface $aiProvider,
     ) {}
 
-    /**
-     * Schedule an idempotent deployment from a validated artifact & ready analysis.
-     * Used identically by Agent Deploy and ZIP Deploy.
-     */
     public function scheduleDeployment(
         Project $project,
         Artifact $artifact,
@@ -51,7 +51,6 @@ class DeploymentService
             throw new ApiProblemException(403, 'ARTIFACT_PROJECT_MISMATCH', 'Artifact does not belong to this project.');
         }
 
-        // Fast idempotency check
         $existing = Deployment::query()
             ->where('project_id', $project->id)
             ->where('idempotency_key', $idempotencyKey)
@@ -61,7 +60,6 @@ class DeploymentService
             return $existing->load(['release', 'artifact']);
         }
 
-        // Resolve or run deterministic analysis
         if ($analysis === null) {
             $analysis = Analysis::query()
                 ->where('project_id', $project->id)
@@ -91,7 +89,6 @@ class DeploymentService
         $buildPlan = (array) ($analysis->build_plan ?? []);
         $requiresMigrationApproval = (bool) ($buildPlan['requires_migration_approval'] ?? false);
 
-        // Enforce Laravel DB Migration Safety Policy (Spec Section 6)
         if ($requiresMigrationApproval) {
             if (! $approveDbMigrations) {
                 throw new ApiProblemException(
@@ -119,10 +116,8 @@ class DeploymentService
         }
 
         $deployment = DB::transaction(function () use ($project, $artifact, $analysis, $ctx, $idempotencyKey, $buildPlan, $requiresMigrationApproval, $approveDbMigrations) {
-            // Lock project row to enforce 1 active deployment per project
             Project::query()->where('id', $project->id)->lockForUpdate()->first();
 
-            // Re-check idempotency inside lock
             $dup = Deployment::query()
                 ->where('project_id', $project->id)
                 ->where('idempotency_key', $idempotencyKey)
@@ -140,7 +135,6 @@ class DeploymentService
                 throw new ApiProblemException(409, 'DEPLOYMENT_ALREADY_IN_PROGRESS', 'Another deployment is currently active for this project.');
             }
 
-            // Verify subscription is active (trial_analysis permits upload/analyze only, not paid runtime execution!)
             $tenant = $project->tenant()->with('activeSubscription.plan')->first();
             $sub = $tenant?->activeSubscription;
             if (! $sub || $sub->status !== 'active') {
@@ -158,7 +152,6 @@ class DeploymentService
                 throw new ApiProblemException(422, 'PLAN_STATIC_ONLY', "Plan '{$plan->code}' only permits static HTML/SPA deployments.");
             }
 
-            // Check tenant total active RAM reservation against plan max_ram_mb
             $otherProjectsRam = (int) ResourceReservation::query()
                 ->where('tenant_id', $project->tenant_id)
                 ->where('project_id', '!=', $project->id)
@@ -173,9 +166,10 @@ class DeploymentService
                 );
             }
 
-            // Check Server Resource Admission Guardrails (Section 5: MemAvailable >= 3GiB, DiskFree >= 25GB, Load)
+            // Server Resource & Concurrent Build Admission Check
             $server = Server::query()->orderBy('created_at')->lockForUpdate()->first();
             if ($server !== null) {
+                $server = $this->telemetryService->syncHostTelemetry($server);
                 $admission = $server->checkAdmission();
                 if (! $admission['allowed']) {
                     throw new ApiProblemException(
@@ -185,6 +179,8 @@ class DeploymentService
                         ['reasons' => $admission['reasons']]
                     );
                 }
+                // Reserve 1 concurrent build slot atomically inside DB lock
+                $server->increment('active_builds');
             }
 
             $deployment = Deployment::query()->create([
@@ -213,7 +209,7 @@ class DeploymentService
                 'server_id' => $server?->id,
                 'ram_mb' => $project->ram_limit_mb,
                 'storage_mb' => $project->storage_limit_mb,
-                'cpu_millicores' => 500,
+                'cpu_millicores' => $project->cpu_limit_millicores ?: 500,
                 'status' => 'reserved',
             ]);
 
@@ -235,7 +231,6 @@ class DeploymentService
             return $deployment;
         });
 
-        // Dispatch onto unified deployment queue (runs synchronously in testing when QUEUE_CONNECTION=sync, or via Horizon in Redis)
         if ($deployment->state === 'QUEUED') {
             ExecuteDeploymentJob::dispatch($deployment->id);
         }
@@ -243,16 +238,13 @@ class DeploymentService
         return $deployment->fresh(['release', 'previousRelease', 'artifact']);
     }
 
-    /**
-     * Execute the queued deployment candidate through BUILDING -> SCANNING -> STARTING -> HEALTH_CHECK -> LIVE / FAILED.
-     */
     public function executeQueuedDeployment(Deployment $deployment): Deployment
     {
         $project = $deployment->project()->with('currentRelease')->firstOrFail();
         $projectSecrets = $this->redactor->collectProjectSecrets($project);
 
         if ($deployment->state === 'CANCELLED') {
-            $this->releaseReservation($deployment->id, 'released');
+            $this->releaseBuildSlotAndReservation($deployment->id, 'released', true);
 
             return $deployment;
         }
@@ -282,13 +274,12 @@ class DeploymentService
                 );
                 $this->stateMachine->transition($deployment, 'STARTING', 'Starting isolated rollback container from verified image digest.', 'start', 'info', $projectSecrets);
                 $result = $this->provider->deployCandidate($deployment, $nextVersion, $runtimeEnv);
-                // Preserve exact verified historical image reference & digest during rollback!
                 $imageReference = $targetRelease->image_reference;
                 $imageDigest = $targetRelease->image_digest;
             } else {
                 $this->stateMachine->transition($deployment, 'BUILDING', 'Building candidate image from approved template.', 'build', 'info', $projectSecrets);
                 $this->stateMachine->transition($deployment, 'SCANNING', 'Verifying non-root UID, dropped capabilities, and image digest.', 'scan', 'info', $projectSecrets);
-                $this->stateMachine->transition($deployment, 'STARTING', 'Starting isolated candidate container.', 'start', 'info', $projectSecrets);
+                $this->stateMachine->transition($deployment, 'STARTING', 'Starting isolated candidate container(s).', 'start', 'info', $projectSecrets);
                 $result = $this->provider->deployCandidate($deployment, $nextVersion, $runtimeEnv);
                 $imageReference = $result->imageReference;
                 $imageDigest = $result->imageDigest;
@@ -306,16 +297,14 @@ class DeploymentService
 
             $this->stateMachine->transition($deployment, 'HEALTH_CHECK', 'Evaluating candidate HTTP health probe before routing switch.', 'health_check', 'info', $projectSecrets);
 
-            // Re-check if cancelled before promoting routing
             $deployment->refresh();
             if ($deployment->state === 'CANCELLED') {
-                $this->releaseReservation($deployment->id, 'released');
+                $this->releaseBuildSlotAndReservation($deployment->id, 'released', true);
 
                 return $deployment;
             }
 
             if (! $result->succeeded) {
-                // Record failed candidate release WITHOUT touching project->current_release_id or previous live release!
                 Release::query()->create([
                     'tenant_id' => $project->tenant_id,
                     'project_id' => $project->id,
@@ -347,13 +336,16 @@ class DeploymentService
                     $projectSecrets
                 );
 
-                $this->releaseReservation($deployment->id, 'failed');
+                // Run AI Deployment Doctor automatically on failed deployment
+                $this->aiProvider->diagnoseDeployment($deployment->fresh());
+
+                $this->releaseBuildSlotAndReservation($deployment->id, 'failed', true);
 
                 return $deployment->fresh(['release', 'previousRelease']);
             }
 
             // Candidate passed health check -> atomically promote release and switch routing!
-            return DB::transaction(function () use ($deployment, $project, $nextVersion, $imageReference, $imageDigest, $result, $projectSecrets) {
+            $promoted = DB::transaction(function () use ($deployment, $project, $nextVersion, $imageReference, $imageDigest, $result, $projectSecrets) {
                 $previousLive = $project->currentRelease;
 
                 $newRelease = Release::query()->create([
@@ -379,7 +371,6 @@ class DeploymentService
                         'status' => $deployment->triggered_by_type === 'rollback' ? 'rolled_back' : 'superseded',
                         'routing_active' => false,
                     ]);
-                    // Release older reservations for superseded deployments
                     ResourceReservation::query()
                         ->where('project_id', $project->id)
                         ->where('deployment_id', '!=', $deployment->id)
@@ -391,13 +382,33 @@ class DeploymentService
                     ->where('deployment_id', $deployment->id)
                     ->update(['status' => 'active']);
 
-                $project->update([
+                $projectUpdates = [
                     'current_release_id' => $newRelease->id,
                     'status' => 'active',
-                ]);
+                ];
+                if ($result->networkIdentifier) {
+                    $projectUpdates['network_identifier'] = $result->networkIdentifier;
+                }
+                $project->update($projectUpdates);
+
+                // Sync multi-service status rows
+                foreach ($result->serviceTopology as $svc) {
+                    if (! is_array($svc) || empty($svc['name'])) {
+                        continue;
+                    }
+                    ProjectServiceModel::query()->where('project_id', $project->id)
+                        ->where('name', (string) $svc['name'])
+                        ->update([
+                            'status' => 'live',
+                            'container_identifier' => $svc['container_identifier'] ?? null,
+                            'upstream_port' => $svc['upstream_port'] ?? null,
+                            'image_digest' => $svc['image_digest'] ?? $imageDigest,
+                        ]);
+                }
 
                 $deployment->update([
                     'release_id' => $newRelease->id,
+                    'service_topology' => $result->serviceTopology,
                     'candidate_endpoint' => $result->upstreamPort ? "127.0.0.1:{$result->upstreamPort}" : null,
                     'health_check_status' => 'healthy',
                     'health_check_attempts' => 1,
@@ -414,6 +425,11 @@ class DeploymentService
 
                 return $deployment->fresh(['release', 'previousRelease']);
             });
+
+            $this->releaseBuildSlotOnly($deployment->id);
+            $this->telemetryService->collectProjectMetrics($project);
+
+            return $promoted;
         } catch (\Throwable $e) {
             $safeMsg = $this->redactor->redactText($e->getMessage(), $projectSecrets);
             $deployment->update([
@@ -423,7 +439,8 @@ class DeploymentService
             if (! $deployment->isTerminal()) {
                 $this->stateMachine->transition($deployment, 'FAILED', "Deployment aborted: {$safeMsg}", 'error', 'error', $projectSecrets);
             }
-            $this->releaseReservation($deployment->id, 'failed');
+            $this->aiProvider->diagnoseDeployment($deployment->fresh());
+            $this->releaseBuildSlotAndReservation($deployment->id, 'failed', true);
 
             return $deployment->fresh();
         }
@@ -437,7 +454,7 @@ class DeploymentService
 
         $projectSecrets = $this->redactor->collectProjectSecrets($deployment->project);
         $this->stateMachine->transition($deployment, 'CANCELLED', 'Deployment cancelled by authorized actor.', 'cancel', 'warning', $projectSecrets);
-        $this->releaseReservation($deployment->id, 'released');
+        $this->releaseBuildSlotAndReservation($deployment->id, 'released', true);
 
         $this->auditLogger->record(
             action: 'deployment.cancelled',
@@ -452,9 +469,6 @@ class DeploymentService
         return $deployment->fresh();
     }
 
-    /**
-     * Roll back application image to a known verified historical release digest without touching database tables.
-     */
     public function rollbackToRelease(
         Project $project,
         Release $targetRelease,
@@ -497,12 +511,14 @@ class DeploymentService
                 throw new ApiProblemException(409, 'DEPLOYMENT_ALREADY_IN_PROGRESS', 'Cannot start rollback while another deployment is running.');
             }
 
+            $server = Server::query()->orderBy('created_at')->lockForUpdate()->first();
+            $server?->increment('active_builds');
+
             $sourceBuildPlan = (array) ($targetRelease->deployment?->build_plan ?? [
                 'framework' => $project->framework ?? 'html-static',
                 'port' => 8080,
                 'health_path' => '/',
             ]);
-            // Ensure rollback never inherits simulated failure flags from other tests
             unset($sourceBuildPlan['simulate_build_failure'], $sourceBuildPlan['simulate_health_failure']);
 
             $deployment = Deployment::query()->create([
@@ -525,9 +541,10 @@ class DeploymentService
                 'tenant_id' => $project->tenant_id,
                 'project_id' => $project->id,
                 'deployment_id' => $deployment->id,
+                'server_id' => $server?->id,
                 'ram_mb' => $project->ram_limit_mb,
                 'storage_mb' => $project->storage_limit_mb,
-                'cpu_millicores' => 500,
+                'cpu_millicores' => $project->cpu_limit_millicores ?: 500,
                 'status' => 'reserved',
             ]);
 
@@ -556,8 +573,28 @@ class DeploymentService
         return $deployment->fresh(['release', 'previousRelease']);
     }
 
-    private function releaseReservation(string $deploymentId, string $status): void
+    private function releaseBuildSlotOnly(string $deploymentId): void
     {
+        $serverId = ResourceReservation::query()
+            ->where('deployment_id', $deploymentId)
+            ->value('server_id');
+
+        if ($serverId) {
+            DB::transaction(function () use ($serverId) {
+                $srv = Server::query()->where('id', $serverId)->lockForUpdate()->first();
+                if ($srv && $srv->active_builds > 0) {
+                    $srv->decrement('active_builds');
+                }
+            });
+        }
+    }
+
+    private function releaseBuildSlotAndReservation(string $deploymentId, string $status, bool $decrementBuildSlot): void
+    {
+        if ($decrementBuildSlot) {
+            $this->releaseBuildSlotOnly($deploymentId);
+        }
+
         ResourceReservation::query()
             ->where('deployment_id', $deploymentId)
             ->whereIn('status', ['reserved', 'active'])

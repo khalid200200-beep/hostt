@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Security;
 
 use App\Domain\Identity\AuthContext;
+use App\Infrastructure\Providers\WorkerRpcClient;
 use App\Models\BackupRecord;
+use App\Models\DatabaseResource;
 use App\Models\Project;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Storage;
@@ -14,7 +16,8 @@ use Illuminate\Support\Str;
 class BackupService
 {
     public function __construct(
-        private readonly AuditLogger $auditLogger
+        private readonly AuditLogger $auditLogger,
+        private readonly WorkerRpcClient $workerClient,
     ) {}
 
     public function createEncryptedProjectBackup(Project $project, AuthContext $ctx, string $scope = 'project_db'): BackupRecord
@@ -23,8 +26,35 @@ class BackupService
             throw new ApiProblemException(422, 'INVALID_BACKUP_SCOPE', 'Unsupported backup scope.');
         }
 
+        $realDbDumps = [];
+        if ($scope === 'project_db' && config('deploypilot.deployment_provider') === 'real_docker') {
+            foreach ($project->databaseResources()->where('status', 'ready')->get() as $dbRes) {
+                /** @var DatabaseResource $dbRes */
+                if ($dbRes->container_identifier && str_starts_with($dbRes->container_identifier, 'dp-db-')) {
+                    try {
+                        $dump = $this->workerClient->invoke([
+                            'operation' => 'backup_database',
+                            'container_identifier' => $dbRes->container_identifier,
+                            'engine' => $dbRes->engine,
+                            'database_name' => $dbRes->database_name,
+                            'username' => $dbRes->username,
+                            'password' => $dbRes->decryptPasswordForRuntime(),
+                        ], 65.0);
+                        $realDbDumps[$dbRes->name] = [
+                            'engine' => $dbRes->engine,
+                            'database_name' => $dbRes->database_name,
+                            'dump_base64' => $dump['result']['dump_base64'] ?? '',
+                            'byte_length' => $dump['result']['byte_length'] ?? 0,
+                        ];
+                    } catch (\Throwable) {
+                        // Record metadata if container is stopped
+                    }
+                }
+            }
+        }
+
         $snapshotPayload = [
-            'backup_format_version' => 1,
+            'backup_format_version' => 2,
             'created_at' => now()->toIso8601String(),
             'tenant_id' => $project->tenant_id,
             'project_id' => $project->id,
@@ -33,6 +63,7 @@ class BackupService
             'scope' => $scope,
             'env_fingerprints' => $project->environmentVariables()->pluck('value_fingerprint', 'key')->all(),
             'databases' => $project->databaseResources()->get(['id', 'engine', 'name', 'database_name'])->toArray(),
+            'logical_dumps' => $realDbDumps,
         ];
 
         $plaintextJson = json_encode($snapshotPayload, JSON_THROW_ON_ERROR);
@@ -66,17 +97,21 @@ class BackupService
             projectId: $project->id,
             actorType: $ctx->actorType(),
             actorId: $ctx->actorId(),
-            metadata: ['scope' => $scope, 'checksum_sha256' => $checksum, 'encrypted' => true]
+            metadata: [
+                'scope' => $scope,
+                'checksum_sha256' => $checksum,
+                'encrypted' => true,
+                'logical_dump_count' => count($realDbDumps),
+            ]
         );
 
         return $record;
     }
 
     /**
-     * Non-destructive restore verification drill: verifies ciphertext SHA-256 integrity,
-     * decrypts into isolated memory buffer, validates snapshot schema, and records restored_tested_at.
+     * Verify encrypted backup integrity, decrypt into memory, and optionally restore live logical SQL dump when $applyLiveRestore = true.
      */
-    public function verifyEncryptedBackupRestore(BackupRecord $backup, AuthContext $ctx): BackupRecord
+    public function verifyEncryptedBackupRestore(BackupRecord $backup, AuthContext $ctx, bool $applyLiveRestore = false): BackupRecord
     {
         if (! Storage::disk('local')->exists($backup->storage_location)) {
             $backup->update(['status' => 'failed']);
@@ -93,7 +128,7 @@ class BackupService
 
         try {
             $decryptedJson = Crypt::decryptString($ciphertext);
-            $decoded = json_decode($decryptedJson, true, 16, JSON_THROW_ON_ERROR);
+            $decoded = json_decode($decryptedJson, true, 32, JSON_THROW_ON_ERROR);
         } catch (\Throwable) {
             $backup->update(['status' => 'failed']);
             throw new ApiProblemException(422, 'BACKUP_DECRYPTION_FAILED', 'Unable to decrypt or parse backup archive.');
@@ -104,20 +139,38 @@ class BackupService
             throw new ApiProblemException(422, 'BACKUP_MANIFEST_INVALID', 'Decrypted backup metadata does not match project identity.');
         }
 
+        if ($applyLiveRestore && config('deploypilot.deployment_provider') === 'real_docker' && ! empty($decoded['logical_dumps'])) {
+            $project = $backup->project;
+            foreach ((array) $decoded['logical_dumps'] as $dbKey => $dumpData) {
+                $dbRes = $project?->databaseResources()->where('name', $dbKey)->first();
+                if ($dbRes && $dbRes->container_identifier && ! empty($dumpData['dump_base64'])) {
+                    $this->workerClient->invoke([
+                        'operation' => 'restore_database',
+                        'container_identifier' => $dbRes->container_identifier,
+                        'engine' => $dbRes->engine,
+                        'database_name' => $dbRes->database_name,
+                        'username' => $dbRes->username,
+                        'password' => $dbRes->decryptPasswordForRuntime(),
+                        'dump_base64' => (string) $dumpData['dump_base64'],
+                    ], 65.0);
+                }
+            }
+        }
+
         $backup->update([
             'status' => 'restored_test_ok',
             'restored_tested_at' => now(),
         ]);
 
         $this->auditLogger->record(
-            action: 'backup.restore_drill_passed',
+            action: $applyLiveRestore ? 'backup.live_restored' : 'backup.restore_drill_passed',
             targetType: 'backup_record',
             targetId: $backup->id,
             tenantId: $backup->tenant_id,
             projectId: $backup->project_id,
             actorType: $ctx->actorType(),
             actorId: $ctx->actorId(),
-            metadata: ['checksum_sha256' => $actualChecksum]
+            metadata: ['checksum_sha256' => $actualChecksum, 'live_restore' => $applyLiveRestore]
         );
 
         return $backup->fresh();

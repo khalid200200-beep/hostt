@@ -24,6 +24,9 @@ class Upload extends Model
         'storage_disk',
         'storage_key',
         'max_bytes',
+        'uploaded_bytes',
+        'chunk_count',
+        'is_resumable',
         'actual_bytes',
         'expected_sha256',
         'actual_sha256',
@@ -44,6 +47,9 @@ class Upload extends Model
     {
         return [
             'max_bytes' => 'integer',
+            'uploaded_bytes' => 'integer',
+            'chunk_count' => 'integer',
+            'is_resumable' => 'boolean',
             'actual_bytes' => 'integer',
             'expires_at' => 'datetime',
             'completed_at' => 'datetime',

@@ -21,7 +21,7 @@ class DatabaseApiController extends Controller
 
     public function index(Request $request, Project $project, AuthContext $ctx): JsonResponse
     {
-        $this->guard->assertProjectAccess($ctx, $project, ['owner', 'admin', 'developer', 'viewer'], null);
+        $this->guard->assertProjectAccess($ctx, $project, ['owner', 'admin', 'developer', 'viewer'], 'project:read');
 
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
@@ -31,10 +31,11 @@ class DatabaseApiController extends Controller
 
     public function store(Request $request, Project $project, AuthContext $ctx): JsonResponse
     {
-        $this->guard->assertProjectAccess($ctx, $project, ['owner', 'admin'], null);
+        // Human owner/admin/developer OR project-scoped agent token with services:write (strictly bounded by plan quota!)
+        $this->guard->assertProjectAccess($ctx, $project, ['owner', 'admin', 'developer'], 'services:write');
 
         $validated = $request->validate([
-            'engine' => ['required', 'string', 'in:postgresql,mysql'],
+            'engine' => ['required', 'string', 'in:postgresql,mysql,mongodb,redis'],
             'name' => ['required', 'string', 'regex:/^[a-z][a-z0-9_]{1,31}$/'],
             'inject_env' => ['sometimes', 'boolean'],
         ]);

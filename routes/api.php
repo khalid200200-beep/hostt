@@ -16,47 +16,61 @@ use App\Http\Controllers\Api\V1\UploadAndAnalysisApiController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->middleware(['throttle:api-v1'])->group(function (): void {
-    // Public auth, market-test plans, one-time pairing exchange, and HMAC-signed billing webhooks
+    // Public auth, market-test plans, agent pairing request & one-time exchange, and HMAC-signed billing webhooks
     Route::get('/plans', [BillingApiController::class, 'plans']);
     Route::post('/auth/register', [AuthApiController::class, 'register']);
     Route::post('/auth/token', [AuthApiController::class, 'issueToken']);
+    Route::post('/agent-sessions/request', [AgentSessionApiController::class, 'requestPairing'])
+        ->middleware('throttle:agent-exchange');
     Route::post('/agent-sessions/exchange', [AgentSessionApiController::class, 'exchange'])
         ->middleware('throttle:agent-exchange');
     Route::post('/billing/webhooks/{provider}', [BillingApiController::class, 'webhook']);
 
-    // Signed Presigned-style Upload PUT/POST Target (HMAC signature authenticated)
+    // Signed Presigned-style Upload PUT/POST & Resumable Chunk PATCH/POST Targets (HMAC signature authenticated)
     Route::match(['PUT', 'POST'], '/uploads/{upload}/content', [UploadAndAnalysisApiController::class, 'uploadSignedContent']);
+    Route::match(['PATCH', 'POST'], '/uploads/{upload}/chunks', [UploadAndAnalysisApiController::class, 'uploadSignedChunk']);
 
     // Authenticated Tenant & Agent Endpoints
     Route::middleware(['dp.auth'])->group(function (): void {
         Route::get('/auth/me', [AuthApiController::class, 'me']);
 
+        // Projects, Lifecycle Controls, Multi-Service, Storage, Metrics & Security
         Route::get('/projects', [ProjectApiController::class, 'index']);
         Route::post('/projects', [ProjectApiController::class, 'store']);
         Route::get('/projects/{project}', [ProjectApiController::class, 'show']);
+        Route::patch('/projects/{project}', [ProjectApiController::class, 'update']);
+        Route::delete('/projects/{project}', [ProjectApiController::class, 'destroy']);
         Route::post('/projects/{project}/restart', [ProjectApiController::class, 'restart'])
             ->middleware('throttle:project-restart');
         Route::post('/projects/{project}/stop', [ProjectApiController::class, 'stop']);
         Route::post('/projects/{project}/start', [ProjectApiController::class, 'start']);
 
-        // Phase 2: Uploads & Deterministic Analysis
+        Route::get('/projects/{project}/services', [ProjectApiController::class, 'services']);
+        Route::get('/projects/{project}/volumes', [ProjectApiController::class, 'volumes']);
+        Route::post('/projects/{project}/volumes', [ProjectApiController::class, 'storeVolume']);
+        Route::get('/projects/{project}/metrics', [ProjectApiController::class, 'metrics']);
+        Route::get('/projects/{project}/security', [ProjectApiController::class, 'security']);
+
+        // Uploads (Direct & Resumable) & Deterministic Analysis
         Route::post('/projects/{project}/uploads', [UploadAndAnalysisApiController::class, 'authorizeUpload']);
+        Route::get('/uploads/{upload}', [UploadAndAnalysisApiController::class, 'showUpload']);
         Route::post('/uploads/{upload}/complete', [UploadAndAnalysisApiController::class, 'completeUpload']);
         Route::post('/projects/{project}/analyses', [UploadAndAnalysisApiController::class, 'startAnalysis']);
         Route::get('/analyses/{analysis}', [UploadAndAnalysisApiController::class, 'showAnalysis']);
 
-        // Phase 3: Agent Pairing, Approval & Session Revocation
+        // Agent Pairing, Approval & Session Revocation
         Route::get('/projects/{project}/agent-sessions', [AgentSessionApiController::class, 'index']);
         Route::post('/projects/{project}/agent-sessions', [AgentSessionApiController::class, 'store']);
         Route::post('/agent-sessions/{session}/approve', [AgentSessionApiController::class, 'approve']);
         Route::delete('/agent-sessions/{session}', [AgentSessionApiController::class, 'destroy']);
 
-        // Phase 4: Unified Deployments, Logs, Rollback & Encrypted Environment Secrets
+        // Unified Deployments, Redacted Logs, AI Deployment Doctor, Rollback & Encrypted Environment Secrets
         Route::get('/projects/{project}/deployments', [DeploymentApiController::class, 'index']);
         Route::post('/projects/{project}/deployments', [DeploymentApiController::class, 'store']);
         Route::get('/deployments/{deployment}', [DeploymentApiController::class, 'show']);
         Route::get('/deployments/{deployment}/logs', [DeploymentApiController::class, 'logs']);
         Route::post('/deployments/{deployment}/cancel', [DeploymentApiController::class, 'cancel']);
+        Route::post('/deployments/{deployment}/diagnose', [DeploymentApiController::class, 'diagnose']);
         Route::get('/projects/{project}/releases', [DeploymentApiController::class, 'releases']);
         Route::post('/projects/{project}/rollback', [DeploymentApiController::class, 'rollback']);
 
@@ -64,7 +78,7 @@ Route::prefix('v1')->middleware(['throttle:api-v1'])->group(function (): void {
         Route::put('/projects/{project}/environment/{key}', [EnvironmentApiController::class, 'upsert']);
         Route::delete('/projects/{project}/environment/{key}', [EnvironmentApiController::class, 'destroy']);
 
-        // Phase 5: Commercial Sandbox Billing, Managed Databases, Custom Domains, Encrypted Backups
+        // Commercial Sandbox Billing, Managed Data Services (PostgreSQL/MySQL/MongoDB/Redis), Custom Domains, Encrypted Backups
         Route::get('/billing/status', [BillingApiController::class, 'status']);
         Route::post('/billing/checkout', [BillingApiController::class, 'checkout']);
         Route::post('/billing/invoices/{invoice}/simulate-sandbox-webhook', [BillingApiController::class, 'simulateSandboxWebhook']);
@@ -84,6 +98,10 @@ Route::prefix('v1')->middleware(['throttle:api-v1'])->group(function (): void {
         // Platform Administrator Console API
         Route::prefix('admin')->middleware(['dp.admin'])->group(function (): void {
             Route::get('/overview', [AdminApiController::class, 'overview']);
+            Route::put('/ai-settings', [AdminApiController::class, 'updateAiSettings']);
+            Route::put('/security-settings', [AdminApiController::class, 'updateSecuritySettings']);
+            Route::post('/servers', [AdminApiController::class, 'registerServer']);
+            Route::post('/servers/{server}/prune-cache', [AdminApiController::class, 'pruneBuildCache']);
             Route::post('/tenants/{tenant}/suspension', [AdminApiController::class, 'toggleTenantSuspension']);
             Route::post('/projects/{project}/stop-deployments', [AdminApiController::class, 'stopProjectDeployments']);
             Route::put('/servers/{server}/thresholds', [AdminApiController::class, 'updateServerThresholds']);

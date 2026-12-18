@@ -7,6 +7,7 @@ namespace App\Providers;
 use App\Infrastructure\Providers\DeploymentProviderInterface;
 use App\Infrastructure\Providers\IsolatedWorkerDockerProvider;
 use App\Infrastructure\Providers\MockDeploymentProvider;
+use App\Infrastructure\Providers\RealDockerDeploymentProvider;
 use App\Models\Project;
 use App\Policies\ProjectPolicy;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -21,6 +22,10 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->app->bind(DeploymentProviderInterface::class, function ($app) {
             $driver = (string) config('deploypilot.deployment_provider', 'mock');
+
+            if ($driver === 'real_docker') {
+                return $app->make(RealDockerDeploymentProvider::class);
+            }
 
             if ($driver === 'isolated_worker' && class_exists(IsolatedWorkerDockerProvider::class)) {
                 return $app->make(IsolatedWorkerDockerProvider::class);

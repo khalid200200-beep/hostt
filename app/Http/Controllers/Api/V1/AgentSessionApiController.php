@@ -71,6 +71,30 @@ class AgentSessionApiController extends Controller
         ]);
     }
 
+    public function requestPairing(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'project_id' => ['required', 'uuid'],
+            'label' => ['sometimes', 'nullable', 'string', 'max:80'],
+        ]);
+
+        $created = $this->pairingService->requestPairingFromAgent(
+            projectId: $validated['project_id'],
+            label: (string) ($validated['label'] ?? 'Autonomous AI Agent'),
+        );
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => [
+                'session_id' => $created['session']->id,
+                'status' => $created['session']->status,
+                'pairing_code' => $created['pairing_code'],
+                'expires_at' => $created['session']->expires_at->toIso8601String(),
+                'notice' => 'Customer must approve this session in the DeployPilot dashboard before /agent-sessions/exchange will succeed.',
+            ],
+        ], 201);
+    }
+
     public function exchange(Request $request): JsonResponse
     {
         $validated = $request->validate([

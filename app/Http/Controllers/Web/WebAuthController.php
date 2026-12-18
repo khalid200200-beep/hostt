@@ -59,6 +59,11 @@ class WebAuthController extends Controller
 
     public function register(Request $request): RedirectResponse
     {
+        $policy = \App\Models\PlatformSetting::getValue('security_policy', ['registration_mode' => 'public']);
+        if (($policy['registration_mode'] ?? 'public') === 'operator_only') {
+            return back()->withErrors(['email' => 'التسجيل العام مغلق حاليًا (نسخة خاصة بالمشغل) / Public registration is locked (operator-only mode).']);
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'email' => ['required', 'email', 'max:190', 'unique:users,email'],

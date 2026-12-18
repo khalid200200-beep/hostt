@@ -27,6 +27,7 @@ class Deployment extends Model
         'state',
         'provider',
         'build_plan',
+        'service_topology',
         'candidate_endpoint',
         'health_check_status',
         'health_check_attempts',
@@ -34,6 +35,7 @@ class Deployment extends Model
         'db_migration_approved_at',
         'error_code',
         'error_message',
+        'ai_diagnosis',
         'started_at',
         'completed_at',
         'cancelled_at',
@@ -43,6 +45,8 @@ class Deployment extends Model
     {
         return [
             'build_plan' => 'array',
+            'service_topology' => 'array',
+            'ai_diagnosis' => 'array',
             'requires_db_migration_approval' => 'boolean',
             'db_migration_approved_at' => 'datetime',
             'started_at' => 'datetime',

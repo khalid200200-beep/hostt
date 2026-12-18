@@ -60,7 +60,11 @@ class BackupApiController extends Controller
     {
         $this->guard->assertProjectAccess($ctx, $backup->project, ['owner', 'admin'], null);
 
-        $verified = $this->backupService->verifyEncryptedBackupRestore($backup, $ctx);
+        $verified = $this->backupService->verifyEncryptedBackupRestore(
+            $backup,
+            $ctx,
+            $request->boolean('apply_live_restore')
+        );
 
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),

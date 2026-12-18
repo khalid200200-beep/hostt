@@ -14,6 +14,7 @@ class Server extends Model
     protected $fillable = [
         'name',
         'role',
+        'endpoint_url',
         'total_vcpu',
         'total_ram_mb',
         'mem_available_mb',
@@ -24,6 +25,9 @@ class Server extends Model
         'min_disk_free_gb',
         'max_load_threshold',
         'accepting_builds',
+        'max_concurrent_builds',
+        'active_builds',
+        'use_live_host_telemetry',
         'measured_at',
     ];
 
@@ -40,6 +44,9 @@ class Server extends Model
             'min_disk_free_gb' => 'integer',
             'max_load_threshold' => 'float',
             'accepting_builds' => 'boolean',
+            'max_concurrent_builds' => 'integer',
+            'active_builds' => 'integer',
+            'use_live_host_telemetry' => 'boolean',
             'measured_at' => 'datetime',
         ];
     }
@@ -50,6 +57,14 @@ class Server extends Model
 
         if (! $this->accepting_builds) {
             $reasons[] = 'Server build admission is paused by administrator.';
+        }
+
+        if ($this->active_builds >= max(1, $this->max_concurrent_builds)) {
+            $reasons[] = sprintf(
+                'Concurrent build limit reached (%d/%d active build(s)). Wait or queue.',
+                $this->active_builds,
+                max(1, $this->max_concurrent_builds)
+            );
         }
 
         if ($this->mem_available_mb < $this->min_mem_available_mb) {

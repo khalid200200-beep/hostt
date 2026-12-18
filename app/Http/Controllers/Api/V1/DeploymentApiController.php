@@ -25,6 +25,7 @@ class DeploymentApiController extends Controller
         private readonly ProjectAccessGuard $guard,
         private readonly DeploymentService $deploymentService,
         private readonly SecretRedactor $redactor,
+        private readonly \App\Infrastructure\AI\AIProviderInterface $aiProvider,
     ) {}
 
     public function index(Request $request, Project $project, AuthContext $ctx): JsonResponse
@@ -178,6 +179,27 @@ class DeploymentApiController extends Controller
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => $cancelled,
+        ]);
+    }
+
+    public function diagnose(Request $request, Deployment $deployment, AuthContext $ctx): JsonResponse
+    {
+        $this->guard->assertProjectAccess(
+            ctx: $ctx,
+            project: $deployment->project,
+            humanRoles: ['owner', 'admin', 'developer', 'viewer'],
+            allowedAgentScope: 'deployments:read'
+        );
+
+        $result = $this->aiProvider->diagnoseDeployment($deployment);
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => [
+                'deployment_id' => $deployment->id,
+                'diagnosed' => $result['diagnosed'],
+                'diagnosis' => $result['diagnosis'],
+            ],
         ]);
     }
 

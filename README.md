@@ -1,120 +1,50 @@
-# DeployPilot (MVP — Standalone Local Repository)
+# DeployPilot V2 — منصة الاستضافة الذكية العالمية لمبرمجي الذكاء الاصطناعي
 
-> **Important Disclosure:** `DeployPilot` is a provisional project name (trademark/domain availability unverified). This repository implements a standalone local control plane, restricted deployment worker, security quarantine, and declared sandbox external adapters (`billing`, `dns`, `ai`) per `DeployPilot-Project-Spec.md`. Passing local tests or sandbox mocks does **not** constitute commercial launch readiness (`NO-GO` for untrusted multi-tenant customer code on shared hosts; see [`docs/go-no-go.md`](docs/go-no-go.md)).
+**DeployPilot V2** منصة استضافة ونشر ذكية ثنائية اللغة (**العربية RTL / الإنجليزية LTR**) مصممة خصيصًا للمطورين الذين يبنون مشاريعهم بالذكاء الاصطناعي، عبر مسارين موحدين ينتجان نفس الحزمة المختومة (`Immutable SHA-256 Artifact`) ويعملان على محرك نشر Docker حقيقي معزول:
 
----
-
-## Core Capabilities
-
-- **Bilingual RTL/LTR Responsive Portal:** Arabic (`ar`, `dir="rtl"`) and English (`en`, `dir="ltr"`), with **Simple Mode** for beginners and **Advanced Mode** exposing SHA-256 image digests, manifest JSON, and log cursors.
-- **Two Equal Deployment Paths Sharing One Unified Engine:**
-  1. **Agent Deploy (`POST /api/v1/projects/{project}/agent-sessions`):** Dynamic prompt generator with **zero permanent keys**, mandatory customer dashboard approval, one-time pairing exchange (with replay token revocation defense), and short-lived SHA-256 hashed project-scoped tokens (`dp_agt_*`).
-  2. **ZIP Deploy (`POST /api/v1/projects/{project}/uploads`):** Short-lived signed upload URLs, non-extracting `ZipQuarantineValidator` (blocking Zip Slip, absolute paths, symlinks, special device nodes, zip bombs, nested archives, `.env`/`.git` leaks, and embedded private keys), and zero-execution `FrameworkDetector`.
-- **5 Verified MVP Frameworks:** `HTML/CSS/JS`, `React/Vite`, `Node/Express`, `Next.js`, and `Laravel + MySQL` (with forward migration approval + mandatory recent encrypted backup policy).
-- **Restricted Separate Worker (`deployment-worker/worker.php`):** Web containers never run as `root` and never mount `/var/run/docker.sock`. The worker accepts only HMAC-SHA256 signed allowlisted operations, renders immutable `templates/{framework}/Dockerfile.tpl` files, pins `sha256:...` digests (never `:latest`), probes candidate health before atomic Nginx loopback routing switch, and keeps the previous `LIVE` release active if an update fails.
-- **Resource Guardrails & Multi-Tenant Security:** Per-resource RBAC + tenant scoping, server capacity admission checks (`MemAvailable >= 3072 MiB`, `DiskFree >= 25 GB`, `Load <= 4.50`), write-only encrypted environment secrets, dynamic `SecretRedactor` on logs/audit/AI prompts, timestamped HMAC-signed idempotent billing webhooks, DNS TXT verification, and AES-256 encrypted backups with restore drills.
+1. **النشر بالتلقينة (`Agent Deploy`)**: مولد تلقينة ديناميكية خالٍ تمامًا من كلمات مرور السيرفر أو المفاتيح الدائمة، يمكّن أي وكيل برمجي متوافق من قراءة عقد `OpenAPI 3.1`، وطلب اقتران آمن لمرة واحدة بموافقة العميل، وإنشاء قواعد البيانات والخدمات ضمن الحصة، ورفع المشروع ونشره ومتابعة السجلات وتشخيص الأخطاء عبر **AI Deployment Doctor** وإصلاحها وتحديث المشروع مستقبلًا.
+2. **النشر عبر حزمة مضغوطة (`Resumable ZIP Deploy`)**: رفع مجزأ قابل للاستئناف (`Chunked Resumable Upload`) بحساب `SHA-256` في المتصفح والخادم، وحجر أمني يفحص البنية دون استخراج أو تشغيل أي كود (منع Zip Bomb / Zip Slip / Symlinks / الأسرار المسربة / `docker-compose.yml` غير المقيد / خطافات التثبيت الخبيثة / ثغرات الاعتماديات)، واكتشاف المشاريع متعددة المجلدات (`Monorepos`) وعرض خطة النشر قبل التنفيذ.
 
 ---
 
-## Repository Structure
+## التقنيات الـ 14 والخدمات المتعددة المختبرة فعليًا على Docker (`14/14` + `Full-Stack Multi-Service`)
 
-```text
-DeployPilot/
-├── app/
-│   ├── Domain/{Billing,Deployments,Domains,Identity,Projects,Security}/
-│   ├── Http/{Controllers,Middleware}/
-│   ├── Infrastructure/{AI,Providers,Queue,Storage}/
-│   ├── Models/                # 25 domain Eloquent models (PostgreSQL UUID + JSONB)
-│   └── Policies/              # ProjectAccessGuard & ProjectPolicy
-├── contracts/
-│   ├── manifest.schema.json   # Strict JSON Schema allowlist for deploypilot.json
-│   └── openapi.yaml           # OpenAPI 3.1.0 REST API v1 specification
-├── database/
-│   ├── migrations/            # Complete schema migrations for all 25 tables
-│   └── seeders/               # PlanSeeder (market-test plans + baseline server guardrails; zero fake customers)
-├── deployment-worker/
-│   └── worker.php             # Standalone HMAC-authenticated restricted worker process
-├── docs/
-│   ├── architecture.md        # Stack versions, boundaries & single-engine decision
-│   ├── go-no-go.md            # Honest GO / NO-GO readiness assessment & launch blockers
-│   ├── runbook.md             # Safe pilot plan, 30-container baseline & rollback runbook
-│   ├── test-report.md         # Verbatim executed commands and actual test results
-│   └── threat-model.md        # STRIDE & multi-tenant abuse-case security model
-├── infra/
-│   ├── Dockerfile.app         # Non-root UID 65532 control plane image (no docker.sock)
-│   ├── Dockerfile.worker      # Non-root UID 65532 read-only isolated worker image
-│   ├── compose.dev.yml        # Isolated Docker Compose stack bound to 127.0.0.1:18080
-│   └── nginx.example.conf     # Host Nginx 80/443 -> 127.0.0.1:18080 loopback template
-├── resources/js/              # React 19 + TypeScript + Tailwind CSS v4 + Inertia pages
-├── templates/                 # Immutable approved Dockerfile & Nginx upstream templates
-└── tests/
-    ├── Unit/
-    ├── Feature/
-    ├── Security/
-    ├── Integration/
-    └── Fixtures/              # 5 synthetic MVP app fixtures + malicious archive builder
-```
+تم اختبار كل تقنية فعليًا عبر محرك [`RealDockerDeploymentProvider`](file:///home/antigravity/DeployPilot/app/Infrastructure/Providers/RealDockerDeploymentProvider.php) وعامل [`deployment-worker/worker.php`](file:///home/antigravity/DeployPilot/deployment-worker/worker.php) عبر **15 خطوة كاملة** (من الرفع واكتشاف التقنية وبناء الصورة وتشغيل الحاوية بدون `root` والاتصال بقاعدة البيانات والتحديث الأزرق/الأخضر بدون توقف والتراجع `Rollback` والإيقاف والتشغيل وحتى الحذف الآمن للمشروع وتنظيف موارده):
+
+- **واجهات الويب وتطبيقات SPA / SSR**: `HTML/CSS/JS`، `React/Vite`، `Vue.js 3`، `Angular 18`، `Next.js 14 SSR`.
+- **تطبيقات الخادم وقواعد البيانات**: `Node.js/Express`، `Laravel 11 + MySQL 8.0`، `WordPress 6.7 + MySQL 8.0`، `Python/FastAPI`، `Python/Django 5.1`، `Go 1.24`، `ASP.NET Core 8.0`، `Java 21 / Spring Boot 3.3`، وتطبيقات `Custom Dockerfile` المحكومة بسياسة أمنية صارمة.
+- **المشاريع المتكاملة متعددة الخدمات (`Full-Stack Multi-Service`)**: `Frontend` + `Backend` + `API` + `WebSocket` + `Worker` + `Scheduler` + `PostgreSQL 16` + `MongoDB 7` + `Redis 7` + `Persistent Storage` على شبكة جسر معزولة لكل مشروع (`dp-net-<project>`).
 
 ---
 
-## Local Quickstart
+## المعمارية والأقسام الرئيسية
 
-### Option A: Isolated Docker Compose (Recommended)
+- **لوحة إدارة المشروع (13 قسمًا حقيقيًا في [`ProjectShow.tsx`](file:///home/antigravity/DeployPilot/resources/js/Pages/ProjectShow.tsx))**: `Overview`، `Deployments`، `Services`، `Domains`، `Databases`، `Environment Variables`، `Logs`، `Metrics`، `Storage`، `Backups`، `Settings`، `Agent Deploy`، `Security`.
+- **الذكاء الاصطناعي الموحد ([`ConfigurableAIProvider.php`](file:///home/antigravity/DeployPilot/app/Infrastructure/AI/ConfigurableAIProvider.php))**: يضم **AI Project Analyzer** و**AI Deployment Doctor** مع دعم `DeepSeek` وواجهات `OpenAI-compatible` واختيار النموذج من لوحة المدير، وتنقيح الأسرار قبل الإرسال، وتحييد `Prompt Injection`، ومنع أي تنفيذ أوامر أو وصول عابر للمستأجرين.
+- **إدارة الموارد وحماية السيرفرات المشتركة ([`ServerTelemetryService.php`](file:///home/antigravity/DeployPilot/app/Domain/Deployments/ServerTelemetryService.php))**: قياس حي لـ CPU وRAM والتخزين عبر `docker stats` و`/proc/meminfo`، فرض حدود الباقة (`--memory`, `--cpus`, `--pids-limit`, `--cap-drop=ALL`)، قفل البناء المتزامن (`max_concurrent_builds = 1`)، إيقاف قبول البناء عند انخفاض الموارد (`< 3 GiB RAM` أو `< 25 GB Disk`)، وتنظيف آمن مقيد بالوسوم فقط.
+
+---
+
+## التشغيل السريع والوثائق المرجعية
 
 ```bash
-cp .env.example .env
-docker compose -p deploypilot -f infra/compose.dev.yml up -d --build
-docker compose -p deploypilot -f infra/compose.dev.yml exec web php artisan key:generate
-docker compose -p deploypilot -f infra/compose.dev.yml exec web php artisan migrate --seed
-```
-- **Portal & API:** `http://127.0.0.1:18080`
-- **API v1 Base:** `http://127.0.0.1:18080/api/v1`
-- **OpenAPI & Schema Contract UI:** `http://127.0.0.1:18080/docs/openapi`
-
-### Option B: Direct Local PHP 8.3 + Node 22 + Local Postgres 16 & Redis 7
-
-```bash
-composer install
-npm install
 cp .env.example .env
 php artisan key:generate
 php artisan migrate --seed
-npm run build
+npm install && npm run build
 
-# Run web server + Horizon queue worker:
-php artisan serve --host=127.0.0.1 --port=18080
-php artisan horizon
+# تشغيل المنصة محليًا مع محرك Docker الفعلي
+PHP_CLI_SERVER_WORKERS=6 php artisan serve --host=127.0.0.1 --port=18080
+php artisan queue:work redis --queue=deployments,default --tries=1 --timeout=480 --sleep=1
 ```
 
----
-
-## Running Verification & Automated Tests
-
-```bash
-# 1. TypeScript strict type checking
-npm run typecheck
-
-# 2. Production frontend bundle build
-npm run build
-
-# 3. Frontend React component tests (Vitest + Testing Library)
-npm run test:ui
-
-# 4. Full Backend Unit, Feature, Security & Integration gates (PostgreSQL 16)
-php artisan test
-
-# 5. Validate Docker Compose isolation manifest
-docker compose -f infra/compose.dev.yml config
-```
-
----
-
-## Documentation Index
-
-- **Architecture & Versions:** [`docs/architecture.md`](docs/architecture.md)
-- **Threat Model & Security Controls:** [`docs/threat-model.md`](docs/threat-model.md)
-- **Safe Pilot Deployment & Rollback Runbook:** [`docs/runbook.md`](docs/runbook.md)
-- **Actual Test Execution Report:** [`docs/test-report.md`](docs/test-report.md)
-- **GO / NO-GO Checklist:** [`docs/go-no-go.md`](docs/go-no-go.md)
-- **OpenAPI 3.1 Specification:** [`contracts/openapi.yaml`](contracts/openapi.yaml)
-- **Manifest JSON Schema:** [`contracts/manifest.schema.json`](contracts/manifest.schema.json)
+### الوثائق والتقارير الهندسية
+- **التقرير الهندسي النهائي ونتائج الـ 14 تقنية المقيسة:** [`docs/v2-final-report.md`](file:///home/antigravity/DeployPilot/docs/v2-final-report.md)
+- **سجل الأدلة الرقمي لنتائج Docker الفعلية:** [`docs/v2-real-docker-evidence.json`](file:///home/antigravity/DeployPilot/docs/v2-real-docker-evidence.json)
+- **تقرير المراجعة البرمجية والأمنية للإصدار الأول:** [`docs/v2-audit-report.md`](file:///home/antigravity/DeployPilot/docs/v2-audit-report.md)
+- **مصفوفة قرارات `GO / NO-GO` للمستويات الأربعة:** [`docs/go-no-go.md`](file:///home/antigravity/DeployPilot/docs/go-no-go.md)
+- **دليل التشغيل والنشر الآمن على `/opt/deploypilot` وخطة التراجع:** [`docs/runbook.md`](file:///home/antigravity/DeployPilot/docs/runbook.md)
+- **سكربت الفحص المسبق وخط الأساس للسيرفر المشترك (قراءة فقط):** [`infra/live-server-preflight.sh`](file:///home/antigravity/DeployPilot/infra/live-server-preflight.sh)
+- **ملف Docker Compose المعزول لنسخة المشغل:** [`infra/compose.operator.yml`](file:///home/antigravity/DeployPilot/infra/compose.operator.yml)
+- **عقد الـ API الرسمي (`OpenAPI 3.1`):** [`contracts/openapi.yaml`](file:///home/antigravity/DeployPilot/contracts/openapi.yaml)
+- **مخطط `deploypilot.json` الرسمي (`JSON Schema v2`):** [`contracts/manifest.schema.json`](file:///home/antigravity/DeployPilot/contracts/manifest.schema.json)

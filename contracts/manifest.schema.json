@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://deploypilot.local/contracts/manifest.schema.json",
-  "title": "DeployPilot Application Manifest (deploypilot.json)",
-  "description": "Strict allowlist manifest schema for DeployPilot builds. Host commands, volume bind mounts, privileged flags, and arbitrary Docker Compose fields are strictly forbidden.",
+  "title": "DeployPilot V2 Universal Application & Multi-Service Manifest (deploypilot.json)",
+  "description": "Strict allowlist manifest schema for single-service and multi-service full-stack projects. Arbitrary host commands, host bind mounts, privileged containers, and unrestricted Docker Compose directives are strictly forbidden.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -17,16 +17,25 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "enum": [1]
+      "enum": [1, 2]
     },
     "framework": {
       "type": "string",
       "enum": [
         "html-static",
         "react-vite",
-        "node-express",
+        "vuejs",
+        "angular",
         "nextjs",
-        "laravel-mysql"
+        "node-express",
+        "laravel-mysql",
+        "wordpress",
+        "python-fastapi",
+        "python-django",
+        "go-http",
+        "aspnet-core",
+        "java-spring",
+        "custom-dockerfile"
       ]
     },
     "runtime": {
@@ -36,13 +45,19 @@
         "node-22",
         "node-20",
         "php-8.3-fpm",
-        "php-8.2-fpm"
+        "php-8.2-fpm",
+        "php-8.3-wordpress",
+        "python-3.12",
+        "go-1.24",
+        "dotnet-8.0",
+        "java-21",
+        "oci-sandboxed"
       ]
     },
     "root_dir": {
       "type": "string",
       "default": ".",
-      "pattern": "^(\\.|[a-zA-Z0-9][a-zA-Z0-9_\\-/]{0,60})$"
+      "pattern": "^(\\.|[a-zA-Z0-9][a-zA-Z0-9_\\-/]{0,80})$"
     },
     "port": {
       "type": "integer",
@@ -60,9 +75,17 @@
       "enum": [
         "static-copy",
         "vite-static-build",
-        "node-lockfile",
+        "vue-static-build",
+        "angular-static-build",
         "nextjs-standalone",
-        "composer-lockfile"
+        "node-lockfile",
+        "composer-lockfile",
+        "wordpress-overlay",
+        "pip-requirements",
+        "go-mod-build",
+        "dotnet-publish",
+        "maven-package",
+        "dockerfile-restricted"
       ]
     },
     "start_profile": {
@@ -70,15 +93,29 @@
       "enum": [
         "nginx-unprivileged",
         "nginx-spa-unprivileged",
+        "nextjs-server",
         "npm-start",
         "node-server",
-        "nextjs-server",
-        "php-fpm-nginx-nonroot"
+        "node-worker",
+        "node-scheduler",
+        "node-websocket",
+        "php-fpm-nginx-nonroot",
+        "laravel-queue-worker",
+        "laravel-scheduler",
+        "wordpress-nonroot",
+        "uvicorn-server",
+        "python-worker",
+        "python-scheduler",
+        "gunicorn-django",
+        "go-binary",
+        "dotnet-kestrel",
+        "java-jar",
+        "container-cmd"
       ]
     },
     "services": {
       "type": "array",
-      "maxItems": 4,
+      "maxItems": 6,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -86,11 +123,77 @@
         "properties": {
           "type": {
             "type": "string",
-            "enum": ["postgresql", "mysql", "redis"]
+            "enum": ["postgresql", "mysql", "mongodb", "redis"]
           },
           "name": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_\\-]{1,31}$"
+          }
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Multi-service full-stack components (Frontend, Backend, API, Worker, Scheduler, WebSocket) sharing the isolated project network.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "role", "framework", "runtime", "root_dir", "build_profile", "start_profile"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_\\-]{1,31}$"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["frontend", "backend", "api", "worker", "scheduler", "websocket"]
+          },
+          "framework": {
+            "type": "string",
+            "enum": [
+              "html-static",
+              "react-vite",
+              "vuejs",
+              "angular",
+              "nextjs",
+              "node-express",
+              "laravel-mysql",
+              "wordpress",
+              "python-fastapi",
+              "python-django",
+              "go-http",
+              "aspnet-core",
+              "java-spring",
+              "custom-dockerfile"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "root_dir": {
+            "type": "string",
+            "pattern": "^(\\.|[a-zA-Z0-9][a-zA-Z0-9_\\-/]{0,80})$"
+          },
+          "port": {
+            "type": ["integer", "null"],
+            "minimum": 1024,
+            "maximum": 65535
+          },
+          "health_path": {
+            "type": ["string", "null"],
+            "pattern": "^/[A-Za-z0-9\\-._~/]*$"
+          },
+          "build_profile": {
+            "type": "string"
+          },
+          "start_profile": {
+            "type": "string"
+          },
+          "ram_limit_mb": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 4096
           }
         }
       }
@@ -106,11 +209,11 @@
     },
     "persistent_paths": {
       "type": "array",
-      "maxItems": 4,
+      "maxItems": 6,
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^/app/storage/[a-zA-Z0-9_\\-/]{1,64}$"
+        "pattern": "^(/app/storage/[a-zA-Z0-9_\\-/]{1,64}|/var/www/html/wp-content/uploads)$"
       }
     }
   }

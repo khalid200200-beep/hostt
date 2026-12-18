@@ -23,6 +23,11 @@ class AuthApiController extends Controller
 
     public function register(Request $request): JsonResponse
     {
+        $policy = \App\Models\PlatformSetting::getValue('security_policy', ['registration_mode' => 'public']);
+        if (($policy['registration_mode'] ?? 'public') === 'operator_only') {
+            throw new ApiProblemException(403, 'REGISTRATION_LOCKED_OPERATOR_ONLY', 'Public account registration is disabled on this operator-private instance.');
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'email' => ['required', 'email', 'max:190', 'unique:users,email'],

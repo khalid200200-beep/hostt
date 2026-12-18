@@ -15,7 +15,7 @@ class ManifestValidator
     ) {}
 
     /**
-     * Parse and validate deploypilot.json strictly against contracts/manifest.schema.json and framework profile compatibility.
+     * Parse and validate deploypilot.json strictly against contracts/manifest.schema.json (v1 & v2 multi-service).
      *
      * @return array<string, mixed>
      */
@@ -44,7 +44,6 @@ class ManifestValidator
             throw new InvalidArgumentException('Manifest schema violation: '.$prop.$first['message']);
         }
 
-        // Cross-check port and health_path with UrlSafetyValidator
         $this->urlSafetyValidator->assertSafeApplicationPort((int) $decodedArray['port']);
         $this->urlSafetyValidator->assertSafeHealthPath((string) $decodedArray['health_path']);
 
@@ -52,29 +51,74 @@ class ManifestValidator
             throw new InvalidArgumentException('Manifest root_dir must not contain path traversal.');
         }
 
-        // Cross-check framework <-> runtime / build_profile / start_profile compatibility
-        $framework = (string) $decodedArray['framework'];
+        $this->assertFrameworkProfiles(
+            (string) $decodedArray['framework'],
+            (string) $decodedArray['runtime'],
+            (string) $decodedArray['build_profile'],
+            (string) $decodedArray['start_profile']
+        );
+
+        // Validate Multi-Service components if present
+        $components = (array) ($decodedArray['components'] ?? []);
+        $seenComponentNames = [];
+        foreach ($components as $comp) {
+            if (! is_array($comp)) {
+                throw new InvalidArgumentException('Invalid component definition in manifest.');
+            }
+            $cName = (string) ($comp['name'] ?? '');
+            if (isset($seenComponentNames[$cName])) {
+                throw new InvalidArgumentException("Duplicate component name '{$cName}' in manifest.");
+            }
+            $seenComponentNames[$cName] = true;
+
+            if (str_contains((string) ($comp['root_dir'] ?? '.'), '..')) {
+                throw new InvalidArgumentException("Component '{$cName}' root_dir must not contain path traversal.");
+            }
+
+            $this->assertFrameworkProfiles(
+                (string) $comp['framework'],
+                (string) $comp['runtime'],
+                (string) $comp['build_profile'],
+                (string) $comp['start_profile']
+            );
+
+            $role = (string) $comp['role'];
+            if (in_array($role, ['frontend', 'backend', 'api', 'websocket'], true)) {
+                if (empty($comp['port'])) {
+                    throw new InvalidArgumentException("Networked component '{$cName}' ({$role}) requires a port.");
+                }
+                $this->urlSafetyValidator->assertSafeApplicationPort((int) $comp['port']);
+                if (! empty($comp['health_path'])) {
+                    $this->urlSafetyValidator->assertSafeHealthPath((string) $comp['health_path']);
+                }
+            }
+        }
+
+        $decodedArray['root_dir'] = $decodedArray['root_dir'] ?? '.';
+        $decodedArray['services'] = $decodedArray['services'] ?? [];
+        $decodedArray['components'] = $components;
+        $decodedArray['required_env'] = $decodedArray['required_env'] ?? [];
+        $decodedArray['persistent_paths'] = $decodedArray['persistent_paths'] ?? [];
+
+        return $decodedArray;
+    }
+
+    private function assertFrameworkProfiles(string $framework, string $runtime, string $buildProfile, string $startProfile): void
+    {
         $frameworks = (array) config('deploypilot.frameworks', []);
         if (! isset($frameworks[$framework])) {
             throw new InvalidArgumentException("Unsupported framework '{$framework}'.");
         }
 
         $allowedSpec = $frameworks[$framework];
-        if (! in_array($decodedArray['runtime'], $allowedSpec['runtimes'], true)) {
-            throw new InvalidArgumentException("Runtime '{$decodedArray['runtime']}' is not approved for framework '{$framework}'.");
+        if (! in_array($runtime, $allowedSpec['runtimes'], true)) {
+            throw new InvalidArgumentException("Runtime '{$runtime}' is not approved for framework '{$framework}'.");
         }
-        if (! in_array($decodedArray['build_profile'], $allowedSpec['build_profiles'], true)) {
-            throw new InvalidArgumentException("Build profile '{$decodedArray['build_profile']}' is not approved for framework '{$framework}'.");
+        if (! in_array($buildProfile, $allowedSpec['build_profiles'], true)) {
+            throw new InvalidArgumentException("Build profile '{$buildProfile}' is not approved for framework '{$framework}'.");
         }
-        if (! in_array($decodedArray['start_profile'], $allowedSpec['start_profiles'], true)) {
-            throw new InvalidArgumentException("Start profile '{$decodedArray['start_profile']}' is not approved for framework '{$framework}'.");
+        if (! in_array($startProfile, $allowedSpec['start_profiles'], true)) {
+            throw new InvalidArgumentException("Start profile '{$startProfile}' is not approved for framework '{$framework}'.");
         }
-
-        $decodedArray['root_dir'] = $decodedArray['root_dir'] ?? '.';
-        $decodedArray['services'] = $decodedArray['services'] ?? [];
-        $decodedArray['required_env'] = $decodedArray['required_env'] ?? [];
-        $decodedArray['persistent_paths'] = $decodedArray['persistent_paths'] ?? [];
-
-        return $decodedArray;
     }
 }

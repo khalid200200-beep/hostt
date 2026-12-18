@@ -84,8 +84,10 @@ class SignedUploadService
         return [
             'upload' => $upload,
             'upload_url' => $uploadUrl,
+            'resumable_chunk_url' => $this->generateSignedChunkUrl($upload),
             'method' => 'PUT',
             'max_bytes' => $maxBytes,
+            'max_chunk_bytes' => (int) config('deploypilot.quarantine.max_chunk_bytes', 10485760),
             'expires_at' => $expiresAt->toIso8601String(),
         ];
     }
@@ -107,6 +109,14 @@ class SignedUploadService
         $sig = $this->computeUploadSignature($upload->id, $expTs, $upload->signature_nonce);
 
         return url("/api/v1/uploads/{$upload->id}/content?expires={$expTs}&signature={$sig}");
+    }
+
+    public function generateSignedChunkUrl(Upload $upload): string
+    {
+        $expTs = $upload->expires_at->getTimestamp();
+        $sig = $this->computeUploadSignature($upload->id, $expTs, $upload->signature_nonce);
+
+        return url("/api/v1/uploads/{$upload->id}/chunks?expires={$expTs}&signature={$sig}");
     }
 
     public function verifySignedPutRequest(Upload $upload, int $expiresTs, string $signature): void
@@ -146,8 +156,74 @@ class SignedUploadService
 
         $upload->update([
             'status' => 'quarantined',
+            'uploaded_bytes' => $byteLength,
+            'chunk_count' => 1,
             'actual_bytes' => $byteLength,
             'actual_sha256' => hash('sha256', $rawBytes),
+        ]);
+
+        return $upload->fresh();
+    }
+
+    /**
+     * Append a resumable byte chunk at an exact byte offset within safe quota caps.
+     */
+    public function appendResumableChunk(Upload $upload, string $chunkBytes, int $offset): Upload
+    {
+        $chunkLen = strlen($chunkBytes);
+        $maxChunk = (int) config('deploypilot.quarantine.max_chunk_bytes', 10485760);
+
+        if ($chunkLen <= 0) {
+            throw new ApiProblemException(422, 'EMPTY_UPLOAD_CHUNK', 'Chunk payload cannot be empty.');
+        }
+        if ($chunkLen > $maxChunk) {
+            throw new ApiProblemException(422, 'CHUNK_TOO_LARGE', "Chunk exceeds maximum single chunk limit ({$maxChunk} bytes).");
+        }
+
+        $currentOffset = (int) $upload->uploaded_bytes;
+        if ($offset !== $currentOffset) {
+            throw new ApiProblemException(
+                409,
+                'UPLOAD_OFFSET_MISMATCH',
+                "Resumable offset mismatch: expected {$currentOffset}, received {$offset}.",
+                ['expected_offset' => $currentOffset]
+            );
+        }
+
+        $newTotal = $currentOffset + $chunkLen;
+        if ($newTotal > $upload->max_bytes) {
+            Storage::disk($upload->storage_disk)->delete($upload->storage_key);
+            $upload->update([
+                'status' => 'rejected',
+                'rejection_code' => 'UPLOAD_MAX_BYTES_EXCEEDED',
+                'rejection_reason' => "Cumulative upload ({$newTotal} bytes) exceeds authorized cap ({$upload->max_bytes} bytes).",
+            ]);
+            throw new ApiProblemException(422, 'UPLOAD_MAX_BYTES_EXCEEDED', 'Cumulative resumable upload exceeds authorized quota.');
+        }
+
+        $disk = Storage::disk($upload->storage_disk);
+        if ($upload->storage_disk === 'local') {
+            $absPath = $disk->path($upload->storage_key);
+            $dir = dirname($absPath);
+            if (! is_dir($dir)) {
+                mkdir($dir, 0750, true);
+            }
+            $mode = $currentOffset === 0 ? 'wb' : 'ab';
+            $fh = fopen($absPath, $mode);
+            if ($fh === false) {
+                throw new ApiProblemException(500, 'STORAGE_WRITE_FAILED', 'Unable to open quarantine chunk target.');
+            }
+            fwrite($fh, $chunkBytes);
+            fclose($fh);
+        } else {
+            $existing = $currentOffset > 0 && $disk->exists($upload->storage_key) ? (string) $disk->get($upload->storage_key) : '';
+            $disk->put($upload->storage_key, $existing.$chunkBytes);
+        }
+
+        $upload->update([
+            'status' => 'uploading',
+            'uploaded_bytes' => $newTotal,
+            'chunk_count' => ((int) $upload->chunk_count) + 1,
         ]);
 
         return $upload->fresh();

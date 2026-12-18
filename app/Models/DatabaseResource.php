@@ -25,6 +25,9 @@ class DatabaseResource extends Model
         'username',
         'encrypted_password',
         'storage_quota_mb',
+        'container_identifier',
+        'volume_identifier',
+        'network_identifier',
     ];
 
     protected $hidden = [

@@ -1,99 +1,106 @@
-# DeployPilot — Safe Pilot Deployment & Operations Runbook
+# دليل التشغيل والنشر الآمن على السيرفر الحي (Live Server Deployment & Rollback Runbook) — DeployPilot V2
 
-**Target Pilot Server Profile (Read-Only Reference — Never Accessed During Development):**
-- **OS:** Ubuntu 24.04 LTS | **CPU:** 6 vCPU | **RAM:** ~11 GiB total (~9.1 GiB available at single snapshot; **no Swap**)
-- **Disk:** ~151 GB free | **Existing Workload:** 30 running containers + host Nginx owning ports `80` and `443`
-
-> **CRITICAL RULE:** Do **NOT** deploy to the shared server without completing Section 1 prerequisites and obtaining explicit operator sign-off. Use the shared server **only** for self-owned pilot test projects—never open untrusted public signups on the shared 30-container server.
+يغطي هذا الدليل خطوات التشغيل المحلي، وخطوات النشر الآمن المجهز لسيرفر المشغل (`Ubuntu 24.04 LTS`، `6 vCPU`، `~12 GB RAM`، `30 حاوية قائمة`، `Nginx 80/443`) عند تزويد بيانات اتصال SSH، مع خطة التراجع الفوري (`Rollback`) والنسخ الاحتياطي والتحديث المستقبلي.
 
 ---
 
-## 1. Mandatory Pre-Flight Security & Baseline Checklist (Before Any SSH Access)
+## أولًا: التشغيل المحلي السريع (Local Development)
 
-1. **Rotate Exposed Credentials Immediately:**
-   - Rotate any previously exposed `root` password via the cloud provider console.
-   - Verify SSH host fingerprints out-of-band, provision a dedicated non-root operator account with Ed25519 SSH keys, and set `PermitRootLogin no` and `PasswordAuthentication no` in `sshd_config` (after testing key login in a parallel session).
-2. **External Snapshot & Backup:**
-   - Trigger a full block-level VM snapshot in the hosting provider panel.
-   - Back up `/etc/nginx/` (`tar -czf ~/nginx-backup-$(date +%F-%H%M).tar.gz /etc/nginx`).
-3. **Capture Pre-Pilot Baseline of All 30 Existing Containers:**
+1. تأكد من تشغيل حاويتي PostgreSQL 16 (`127.0.0.1:54329`) وRedis 7 (`127.0.0.1:63799`) أو عبر [`infra/compose.dev.yml`](file:///home/antigravity/DeployPilot/infra/compose.dev.yml).
+2. انسخ ملف البيئة وهيئ القاعدة:
    ```bash
-   free -m > ~/pilot-baseline-before-mem.txt
-   df -h > ~/pilot-baseline-before-disk.txt
-   docker ps --format 'table {{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Ports}}' > ~/pilot-baseline-before-ps.txt
-   docker stats --no-stream > ~/pilot-baseline-before-stats.txt
+   cp .env.example .env
+   php artisan key:generate
+   php artisan migrate --seed
+   npm install && npm run build
    ```
-   Verify `MemAvailable >= 6144 MiB` before starting the DeployPilot control plane so the 3 GiB safety reserve remains intact under load.
-
----
-
-## 2. Resource Budget & Admission Guardrails
-
-| Allocation Pool | Memory Budget | Enforcement Mechanism |
-|---|---:|---|
-| Existing 30 Host Containers + Safety Floor | **>= 3,072 MiB Free (`MemAvailable`)** | Hard floor: `DEPLOYPILOT_MIN_MEM_AVAILABLE_MB=3072`. Builds halt (`HTTP 429`) below 3 GiB! |
-| DeployPilot Control Plane (`web` + `horizon` + `scheduler` + `postgres` + `redis` + `minio`) | **1.0 – 1.5 GiB** | Hard `mem_limit` caps on every service in `infra/compose.dev.yml`. |
-| Single Concurrent Ephemeral Build | **Max 2.0 GiB** | Serialized build concurrency + memory cap per build worker. |
-| Self-Owned Pilot Test Apps | **1.0 – 1.5 GiB total** | Enforced via `ResourceReservation` sum against plan `max_ram_mb`. |
-| Disk Free Floor | **>= 25 GB Free** | Hard floor: `DEPLOYPILOT_MIN_DISK_FREE_GB=25`. **Never** run `docker system prune -a` on the shared host! |
-
----
-
-## 3. Isolated Pilot Bring-Up Procedure
-
-1. **Isolated Directory & Compose Project:**
-   - Place repository in `/opt/deploypilot` owned by non-root user.
-   - Never modify existing Compose projects, Docker daemon settings, UFW rules, or existing container networks.
-2. **Secrets Provisioning (Outside Git):**
-   - Copy `.env.example` to `.env`, set strong unique `DB_PASSWORD`, `REDIS_PASSWORD`, `DEPLOYPILOT_WORKER_HMAC_SECRET`, `DEPLOYPILOT_WEBHOOK_SECRET_SANDBOX`, and run `php artisan key:generate`.
-   - Confirm `127.0.0.1:18080` and `127.0.0.1:19000` are unused (`ss -tulpn | grep -E '18080|19000'`).
-3. **Start Isolated Stack:**
+3. شغّل خادم الويب وعامل طابور النشر الحقيقي (`DEPLOYPILOT_PROVIDER=real_docker`):
    ```bash
-   docker compose -p deploypilot -f infra/compose.dev.yml up -d --build
-   docker compose -p deploypilot -f infra/compose.dev.yml exec web php artisan migrate --force
-   docker compose -p deploypilot -f infra/compose.dev.yml exec web php artisan db:seed --class=PlanSeeder --force
+   PHP_CLI_SERVER_WORKERS=6 php artisan serve --host=127.0.0.1 --port=18080
+   php artisan queue:work redis --queue=deployments,default --tries=1 --timeout=480 --sleep=1
    ```
-4. **Verify Loopback Health & Zero Impact on Existing 30 Containers:**
+4. لتشغيل حزم الاختبارات:
    ```bash
-   curl -fsS http://127.0.0.1:18080/up
-   docker stats --no-stream > ~/pilot-baseline-after-stats.txt
-   ```
-   Compare `pilot-baseline-before-ps.txt` against `docker ps` to confirm all 30 pre-existing containers remain healthy and untouched.
-5. **Safe Host Nginx Reverse-Proxy Cutover (Optional After Loopback Verification):**
-   - Copy `infra/nginx.example.conf` to `/etc/nginx/sites-available/deploypilot.conf` with your pilot domain.
-   - Validate configuration syntax **before** reload:
-     ```bash
-     sudo ln -s /etc/nginx/sites-available/deploypilot.conf /etc/nginx/sites-enabled/deploypilot.conf
-     sudo nginx -t
-     sudo systemctl reload nginx
-     ```
-
----
-
-## 4. Instant Emergency Rollback Plan
-
-If host memory pressure (`MemAvailable < 3 GiB`), elevated load, or Nginx issues occur during the pilot:
-
-1. **Remove Host Nginx Pilot Site & Reload Safely:**
-   ```bash
-   sudo rm -f /etc/nginx/sites-enabled/deploypilot.conf
-   sudo nginx -t && sudo systemctl reload nginx
-   ```
-2. **Stop Only the Isolated `deploypilot` Compose Project (Never Touch Other Containers):**
-   ```bash
-   docker compose -p deploypilot -f /opt/deploypilot/infra/compose.dev.yml down
-   ```
-   *(Do NOT pass `-v` unless intentionally destroying pilot database volumes; NEVER run global `docker prune` commands).*
-3. **Re-Verify All 30 Pre-Existing Containers:**
-   ```bash
-   docker ps
-   free -m
+   npm run typecheck && npm run build && npm run test:ui
+   php artisan test --testsuite=Unit,Feature,Security,Integration
+   php artisan test --testsuite=RealDocker
+   python3 tests/Browser/playwright_v2_e2e.py
    ```
 
 ---
 
-## 5. Encrypted Backup & Recovery Drill
+## ثانيًا: بروتوكول النشر الآمن على السيرفر الحي (`/opt/deploypilot`)
 
-1. Trigger an encrypted backup via `POST /api/v1/projects/{project}/backups` (or Project Workspace → **Backups & Billing** tab).
-2. Copy encrypted `.enc` archives from `storage/app/private/backups/` to an off-host encrypted S3/object bucket.
-3. Run the non-destructive restore drill (`POST /api/v1/backups/{backup}/verify-restore`) weekly and verify `status = restored_test_ok` and SHA-256 checksum match.
+> **قاعدة ذهبية:** لا يُنفذ أي تعديل قبل حفظ خط الأساس الكامل، والتأكد من وجود نسخة احتياطية خارج السيرفر، وطلب موافقة المشغل على أي خطوة تمس موارد النظام (مثل Swap أو Nginx reload).
+
+### المرحلة 1: الفحص المسبق وحفظ خط الأساس (100% قراءة فقط)
+1. شغّل سكربت الفحص غير التدميري [`infra/live-server-preflight.sh`](file:///home/antigravity/DeployPilot/infra/live-server-preflight.sh):
+   ```bash
+   bash /opt/deploypilot/infra/live-server-preflight.sh /opt/deploypilot-baseline
+   ```
+   يتحقق السكربت تلقائيًا من:
+   - أن `MemAvailable >= 3072 MiB` (3 GiB) وأن المساحة الحرة `>= 25 GB`.
+   - حفظ قائمة كاملة بجميع الحاويات الـ 30 الحالية وحالاتها وشبكاتها وأقراصها مع بصمات `SHA256SUMS`.
+   - عدم وجود أي تعارض على منفذ الاستماع المحلي `127.0.0.1:18080`.
+   - تقييم ملاءمة إضافة ملف Swap بحجم `4 GB` (فقط إذا كان نظام الملفات `ext4` وبموافقة صريحة من المشغل قبل أي تنفيذ).
+
+### المرحلة 2: إعداد خطة التراجع المسبقة (Pre-Change Rollback Plan)
+قبل تشغيل أي خدمة جديدة، يكون إجراء التراجع الكامل محددًا ومختبرًا في أقل من 30 ثانية دون لمس أي حاوية من الحاويات الـ 30 السابقة:
+```bash
+# 1. إزالة ملف إعداد Nginx المستقل فقط (إن أُضيف) وإعادة التحميل بعد nginx -t
+rm -f /etc/nginx/sites-enabled/deploypilot.conf
+nginx -t && systemctl reload nginx
+
+# 2. إيقاف وحذف خدمات DeployPilot المعزولة فقط عبر ملف Compose الخاص بها
+docker compose -f /opt/deploypilot/infra/compose.operator.yml down
+
+# 3. حذف أي حاويات مشاريع تجريبية موسومة حصريًا بوسم deploypilot.managed=true
+docker ps -aq --filter "label=deploypilot.managed=true" | xargs -r docker rm -f
+```
+*(ملاحظة: يُحظر تمامًا استخدام `docker system prune` أو إعادة تشغيل خدمة `docker.service`).*
+
+### المرحلة 3: التشغيل المعزول في `/opt/deploypilot`
+1. جهز `/opt/deploypilot/.env` بصلاحيات `chmod 600` خارج Git (مع توليد `APP_KEY` و`DB_PASSWORD` و`DEPLOYPILOT_WORKER_HMAC_SECRET` عشوائية قوية، وضبط `APP_ENV=production` و`APP_DEBUG=false` و`DEPLOYPILOT_MAX_CONCURRENT_BUILDS=1`).
+2. شغّل حزمة المنصة المعزولة عبر [`infra/compose.operator.yml`](file:///home/antigravity/DeployPilot/infra/compose.operator.yml):
+   ```bash
+   docker compose -f /opt/deploypilot/infra/compose.operator.yml up -d --build
+   docker exec deploypilot-v2-web php artisan migrate --force
+   docker exec deploypilot-v2-web php artisan db:seed --class=PlanSeeder --force
+   ```
+3. أنشئ حساب المشغل الرئيسي وفعّل قفل التسجيل العام فورًا (`registration_mode = operator_only`) حتى تكون المنصة خاصة بالمشغل ومحمية من التسجيل غير المصرح به.
+
+### المرحلة 4: الربط المستقل مع Nginx الحالي
+1. أنشئ ملف `/etc/nginx/sites-available/deploypilot.conf` من القالب [`infra/nginx.example.conf`](file:///home/antigravity/DeployPilot/infra/nginx.example.conf) موجهًا إلى `http://127.0.0.1:18080` فقط دون تعديل أي ملف آخر في `/etc/nginx/`.
+2. فعّل الرابط الرمزي واختبر الصياغة إلزاميًا قبل إعادة التحميل:
+   ```bash
+   ln -s /etc/nginx/sites-available/deploypilot.conf /etc/nginx/sites-enabled/deploypilot.conf
+   nginx -t
+   # فقط في حال نجاح nginx -t بدون أي تحذير وبموافقة المشغل:
+   systemctl reload nginx
+   ```
+3. قارن حالة الحاويات الثلاثين السابقة مع ملف `/opt/deploypilot-baseline/04-docker-running-table.txt` للتأكد من عدم تأثر أي حاوية أو منفذ.
+
+---
+
+## ثالثًا: النسخ الاحتياطي والاستعادة وتحديث المنصة مستقبلًا
+
+### 1. النسخ الاحتياطي والاستعادة
+- **قاعدة بيانات المنصة (`deploypilot-v2-postgres`):**
+  ```bash
+  docker exec deploypilot-v2-postgres pg_dump --clean --if-exists -U deploypilot deploypilot \
+    | gzip -9 | openssl enc -aes-256-cbc -pbkdf2 -out /opt/deploypilot-backups/platform-$(date +%F).sql.gz.enc
+  ```
+  يُنقل الملف المشفر إلى تخزين خارجي خارج السيرفر (Off-site S3 / R2).
+- **قواعد بيانات المشاريع المستضافة:** من تبويب **Backups** في لوحة المشروع (`POST /api/v1/projects/{id}/backups`)، وللاستعادة الحية أو اختبار الاستعادة (`POST /api/v1/backups/{id}/verify-restore`).
+
+### 2. تحديث المنصة مستقبلًا بدون التأثير على المشاريع
+```bash
+cd /opt/deploypilot
+# 1. أخذ نسخة احتياطية مشفرة أولًا والتحقق من عدم وجود بناء جارٍ (active_builds = 0)
+git pull --ff-only
+docker compose -f infra/compose.operator.yml build dp-web dp-horizon
+docker compose -f infra/compose.operator.yml up -d dp-web dp-horizon
+docker exec deploypilot-v2-web php artisan migrate --force
+docker exec deploypilot-v2-web php artisan config:cache
+```
+حاويات المشاريع المستضافة تعمل على شبكاتها المستقلة (`dp-net-<proj>`)، لذلك لا تتوقف أثناء تحديث واجهة المنصة أو عامل الطابور.

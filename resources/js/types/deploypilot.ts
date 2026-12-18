@@ -45,7 +45,7 @@ export interface DomainRecord {
 
 export interface DatabaseResource {
     id: string;
-    engine: 'postgresql' | 'mysql';
+    engine: 'postgresql' | 'mysql' | 'mongodb' | 'redis';
     name: string;
     status: string;
     host: string;
@@ -53,6 +53,48 @@ export interface DatabaseResource {
     database_name: string;
     username: string;
     storage_quota_mb: number;
+    container_identifier?: string | null;
+}
+
+export interface ProjectServiceItem {
+    id: string;
+    name: string;
+    role: 'frontend' | 'backend' | 'api' | 'worker' | 'scheduler' | 'websocket';
+    framework: string;
+    runtime: string;
+    root_dir: string;
+    port: number | null;
+    health_path: string | null;
+    start_profile: string;
+    ram_limit_mb: number;
+    status: string;
+    container_identifier: string | null;
+    upstream_port: number | null;
+    image_digest: string | null;
+}
+
+export interface PersistentVolumeItem {
+    id: string;
+    service_name: string;
+    name: string;
+    mount_path: string;
+    size_quota_mb: number;
+    used_mb: number;
+    docker_volume_name: string;
+    status: string;
+}
+
+export interface ResourceMetricItem {
+    id: number;
+    service_name: string;
+    container_identifier: string | null;
+    cpu_percent: number;
+    ram_used_mb: number;
+    ram_limit_mb: number;
+    disk_used_mb: number;
+    network_rx_kb: number;
+    network_tx_kb: number;
+    recorded_at: string;
 }
 
 export interface EnvironmentVarSummary {
@@ -76,10 +118,15 @@ export interface Project {
     status: 'draft' | 'active' | 'stopped' | 'suspended';
     current_release_id: string | null;
     ram_limit_mb: number;
+    cpu_limit_millicores?: number;
     storage_limit_mb: number;
+    network_identifier?: string | null;
+    auto_rollback_enabled?: boolean;
     current_release?: Release | null;
     domains?: DomainRecord[];
     database_resources?: DatabaseResource[];
+    services?: ProjectServiceItem[];
+    persistent_volumes?: PersistentVolumeItem[];
 }
 
 export interface AgentSession {
@@ -89,7 +136,7 @@ export interface AgentSession {
     approved_at: string | null;
     exchanged_at: string | null;
     revoked_at: string | null;
-    client_metadata?: { label?: string } | null;
+    client_metadata?: { label?: string; initiated_by?: string } | null;
 }
 
 export interface Analysis {
@@ -98,10 +145,13 @@ export interface Analysis {
     status: 'queued' | 'validating' | 'analyzing' | 'needs_configuration' | 'ready' | 'failed';
     detected_framework: string | null;
     detected_runtime: string | null;
+    is_monorepo?: boolean;
     manifest: Record<string, unknown> | null;
     build_plan: Record<string, unknown> | null;
     missing_env_keys: string[] | null;
     required_services: Array<{ type: string; name: string }> | null;
+    detected_services?: Array<Record<string, unknown>> | null;
+    vulnerability_findings?: Array<{ severity: string; package: string; advisory: string }> | null;
     warnings: string[] | null;
     ai_assisted: boolean;
     ai_suggestions: {
@@ -111,6 +161,13 @@ export interface Analysis {
     } | null;
     error_code: string | null;
     error_message: string | null;
+}
+
+export interface AiDoctorDiagnosis {
+    category?: string;
+    root_cause_ar?: string;
+    root_cause_en?: string;
+    fix_steps?: string[];
 }
 
 export interface Deployment {
@@ -123,10 +180,13 @@ export interface Deployment {
     state: string;
     provider: string;
     build_plan: Record<string, unknown>;
+    service_topology?: Array<Record<string, unknown>> | null;
+    candidate_endpoint?: string | null;
     health_check_status: string | null;
     requires_db_migration_approval: boolean;
     error_code: string | null;
     error_message: string | null;
+    ai_diagnosis?: AiDoctorDiagnosis | null;
     created_at: string;
     completed_at: string | null;
     release?: Release | null;

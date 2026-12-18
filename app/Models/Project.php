@@ -25,9 +25,22 @@ class Project extends Model
         'status',
         'current_release_id',
         'ram_limit_mb',
+        'cpu_limit_millicores',
         'storage_limit_mb',
         'suspended_reason',
+        'network_identifier',
+        'auto_rollback_enabled',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'ram_limit_mb' => 'integer',
+            'cpu_limit_millicores' => 'integer',
+            'storage_limit_mb' => 'integer',
+            'auto_rollback_enabled' => 'boolean',
+        ];
+    }
 
     public function tenant(): BelongsTo
     {
@@ -84,6 +97,21 @@ class Project extends Model
         return $this->hasMany(DatabaseResource::class);
     }
 
+    public function services(): HasMany
+    {
+        return $this->hasMany(ProjectServiceModel::class);
+    }
+
+    public function persistentVolumes(): HasMany
+    {
+        return $this->hasMany(PersistentVolume::class);
+    }
+
+    public function resourceMetrics(): HasMany
+    {
+        return $this->hasMany(ResourceMetric::class);
+    }
+
     public function domains(): HasMany
     {
         return $this->hasMany(Domain::class);
@@ -92,5 +120,14 @@ class Project extends Model
     public function publicUrl(): string
     {
         return 'https://'.$this->subdomain;
+    }
+
+    public function dockerNetworkName(): string
+    {
+        if ($this->network_identifier) {
+            return $this->network_identifier;
+        }
+
+        return 'dp-net-'.substr(str_replace('-', '', $this->id), 0, 12);
     }
 }

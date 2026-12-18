@@ -69,6 +69,62 @@ class AgentPairingService
         ];
     }
 
+    /**
+     * Allow an AI coding agent knowing only the non-secret Project ID to request a pairing session.
+     * The resulting pairing code CANNOT be exchanged until the authenticated human project owner approves it.
+     *
+     * @return array{session: AgentSession, pairing_code: string}
+     */
+    public function requestPairingFromAgent(string $projectId, string $label = 'Autonomous AI Agent'): array
+    {
+        $project = Project::query()->with('tenant')->find($projectId);
+        if (! $project || ! $project->tenant || $project->tenant->isSuspended() || $project->status === 'suspended') {
+            throw new ApiProblemException(404, 'PROJECT_NOT_AVAILABLE', 'Target project not found or unavailable for pairing.');
+        }
+
+        $pendingCount = AgentSession::query()
+            ->where('project_id', $project->id)
+            ->where('status', 'pending_approval')
+            ->where('expires_at', '>', now())
+            ->count();
+
+        if ($pendingCount >= 5) {
+            throw new ApiProblemException(429, 'TOO_MANY_PENDING_PAIRINGS', 'Too many pending pairing requests for this project.');
+        }
+
+        $ttlMinutes = (int) config('deploypilot.agent.pairing_ttl_minutes', 15);
+        $rawPairingCode = 'dp_pair_'.Str::random(36);
+
+        $session = AgentSession::query()->create([
+            'tenant_id' => $project->tenant_id,
+            'project_id' => $project->id,
+            'created_by_user_id' => $project->tenant->owner_user_id,
+            'pairing_code_hash' => hash('sha256', $rawPairingCode),
+            'status' => 'pending_approval',
+            'expires_at' => now()->addMinutes($ttlMinutes),
+            'client_metadata' => [
+                'label' => substr(trim($label) ?: 'Autonomous AI Agent', 0, 80),
+                'initiated_by' => 'agent_request',
+            ],
+        ]);
+
+        $this->auditLogger->record(
+            action: 'agent_session.requested_by_agent',
+            targetType: 'agent_session',
+            targetId: $session->id,
+            tenantId: $project->tenant_id,
+            projectId: $project->id,
+            actorType: 'system',
+            actorId: 'agent_pairing_request',
+            metadata: ['label' => $session->client_metadata['label'] ?? '']
+        );
+
+        return [
+            'session' => $session,
+            'pairing_code' => $rawPairingCode,
+        ];
+    }
+
     public function approveSession(AgentSession $session, AuthContext $ctx): AgentSession
     {
         $user = $ctx->user();
