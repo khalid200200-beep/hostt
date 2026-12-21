@@ -7,17 +7,21 @@ namespace App\Http\Controllers\Api\V1;
 use App\Domain\Deployments\DeploymentService;
 use App\Domain\Deployments\ServerTelemetryService;
 use App\Domain\Identity\AuthContext;
+use App\Domain\Identity\TenantRegistrationService;
 use App\Domain\Security\AuditLogger;
 use App\Domain\Security\SecretRedactor;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\Deployment;
+use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Plan;
 use App\Models\PlatformSetting;
 use App\Models\Project;
 use App\Models\Server;
+use App\Models\Subscription;
 use App\Models\Tenant;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
@@ -74,14 +78,66 @@ class AdminApiController extends Controller
             'registration_mode' => 'public',
         ]);
 
+        $users = User::query()
+            ->with(['currentTenant:id,name,slug,status'])
+            ->latest('id')
+            ->limit(100)
+            ->get([
+                'id',
+                'name',
+                'email',
+                'status',
+                'is_super_admin',
+                'locale',
+                'email_verified_at',
+                'current_tenant_id',
+                'created_at',
+            ]);
+
+        $subscriptions = Subscription::query()
+            ->with(['tenant:id,name,slug', 'plan:id,code,name_ar,name_en,price_monthly_sar'])
+            ->latest()
+            ->limit(100)
+            ->get();
+
+        $invoices = Invoice::query()
+            ->with(['tenant:id,name,slug'])
+            ->latest()
+            ->limit(100)
+            ->get();
+
+        $payments = Payment::query()
+            ->with(['tenant:id,name,slug', 'invoice:id,number,amount_sar,currency,status,is_sandbox,metadata'])
+            ->latest()
+            ->limit(100)
+            ->get();
+
+        $summary = [
+            'users_total' => User::query()->count(),
+            'users_active' => User::query()->where('status', 'active')->count(),
+            'users_super_admins' => User::query()->where('is_super_admin', true)->count(),
+            'tenants_total' => Tenant::query()->count(),
+            'projects_total' => Project::query()->count(),
+            'projects_live' => Project::query()->where('status', 'active')->count(),
+            'subscriptions_active' => Subscription::query()->where('status', 'active')->count(),
+            'invoices_total' => Invoice::query()->count(),
+            'invoices_paid' => Invoice::query()->where('status', 'paid')->count(),
+            'revenue_live_sar' => (int) Payment::query()->where('status', 'succeeded')->where('is_sandbox', false)->sum('amount_sar'),
+            'revenue_sandbox_sar' => (int) Payment::query()->where('status', 'succeeded')->where('is_sandbox', true)->sum('amount_sar'),
+        ];
+
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
-                'tenants' => Tenant::query()->with(['owner:id,name,email,status', 'activeSubscription.plan'])->withCount('projects')->latest()->limit(50)->get(),
-                'projects' => Project::query()->with(['tenant:id,name,slug,status', 'currentRelease'])->latest()->limit(50)->get(),
+                'summary' => $summary,
+                'users' => $users,
+                'tenants' => Tenant::query()->with(['owner:id,name,email,status', 'activeSubscription.plan'])->withCount('projects')->latest()->limit(100)->get(),
+                'projects' => Project::query()->with(['tenant:id,name,slug,status', 'currentRelease'])->latest()->limit(100)->get(),
                 'plans' => Plan::query()->orderBy('price_monthly_sar')->get(),
-                'payments' => Payment::query()->with('invoice:id,number,amount_sar,status,is_sandbox')->latest()->limit(30)->get(),
-                'deployment_queue' => Deployment::query()->with('project:id,name,subdomain')->latest()->limit(30)->get(),
+                'subscriptions' => $subscriptions,
+                'invoices' => $invoices,
+                'payments' => $payments,
+                'deployment_queue' => Deployment::query()->with('project:id,name,subdomain')->latest()->limit(50)->get(),
                 'servers' => $servers,
                 'ai_settings' => $aiSettings,
                 'security_settings' => $securitySettings,
@@ -350,6 +406,110 @@ class AdminApiController extends Controller
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => $plan->fresh(),
+        ]);
+    }
+
+    public function createUser(Request $request, AuthContext $ctx, TenantRegistrationService $registrationService): JsonResponse
+    {
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'email' => ['required', 'email', 'max:190', 'unique:users,email'],
+            'password' => ['required', 'string', 'min:8', 'max:120'],
+            'locale' => ['sometimes', 'string', 'in:ar,en'],
+            'workspace_name' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'plan_code' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'is_super_admin' => ['sometimes', 'boolean'],
+            'activate_subscription' => ['sometimes', 'boolean'],
+        ]);
+
+        $user = $registrationService->registerCustomer(
+            name: (string) $validated['name'],
+            email: (string) $validated['email'],
+            password: (string) $validated['password'],
+            locale: (string) ($validated['locale'] ?? 'ar'),
+            workspaceName: $validated['workspace_name'] ?? null,
+            planCode: $validated['plan_code'] ?? 'starter',
+        );
+
+        $user->update([
+            'is_super_admin' => (bool) ($validated['is_super_admin'] ?? false),
+            'email_verified_at' => now(),
+            'status' => 'active',
+        ]);
+
+        if (! empty($validated['activate_subscription']) && $user->current_tenant_id) {
+            Subscription::query()
+                ->where('tenant_id', $user->current_tenant_id)
+                ->update([
+                    'status' => 'active',
+                    'current_period_end' => now()->addMonth(),
+                ]);
+        }
+
+        $this->auditLogger->record(
+            action: 'admin.user_created',
+            targetType: 'user',
+            targetId: (string) $user->id,
+            tenantId: $user->current_tenant_id,
+            actorType: 'admin',
+            actorId: $ctx->actorId(),
+            metadata: [
+                'email' => $user->email,
+                'is_super_admin' => $user->is_super_admin,
+                'plan_code' => $validated['plan_code'] ?? 'starter',
+            ]
+        );
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => $user->fresh()->load('currentTenant:id,name,slug,status'),
+        ], 201);
+    }
+
+    public function updateUser(Request $request, User $user, AuthContext $ctx): JsonResponse
+    {
+        $validated = $request->validate([
+            'status' => ['sometimes', 'string', 'in:active,suspended'],
+            'is_super_admin' => ['sometimes', 'boolean'],
+        ]);
+
+        $actingUserId = $ctx->user()?->id;
+        if ($actingUserId !== null && $actingUserId === $user->id) {
+            if (($validated['status'] ?? $user->status) === 'suspended') {
+                return response()->json([
+                    'request_id' => $request->attributes->get('request_id'),
+                    'error' => [
+                        'code' => 'SELF_SUSPEND_FORBIDDEN',
+                        'message' => 'Cannot suspend your own administrator account.',
+                    ],
+                ], 422);
+            }
+            if (array_key_exists('is_super_admin', $validated) && ! $validated['is_super_admin']) {
+                return response()->json([
+                    'request_id' => $request->attributes->get('request_id'),
+                    'error' => [
+                        'code' => 'SELF_DEMOTE_FORBIDDEN',
+                        'message' => 'Cannot remove super administrator privilege from your own account.',
+                    ],
+                ], 422);
+            }
+        }
+
+        $user->update($validated);
+
+        $this->auditLogger->record(
+            action: 'admin.user_updated',
+            targetType: 'user',
+            targetId: (string) $user->id,
+            tenantId: $user->current_tenant_id,
+            actorType: 'admin',
+            actorId: $ctx->actorId(),
+            metadata: $validated
+        );
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => $user->fresh()->load('currentTenant:id,name,slug,status'),
         ]);
     }
 }
