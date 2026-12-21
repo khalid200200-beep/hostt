@@ -775,69 +775,112 @@ function probeContainerHttp(string $containerName, int $hostPort, string $health
 {
     $deadline = microtime(true) + max(5, $timeoutSeconds);
     $url = "http://127.0.0.1:{$hostPort}{$healthPath}";
+    $attachedNetwork = null;
+    $selfContainer = '';
+
+    if (file_exists('/.dockerenv')) {
+        $selfContainer = trim((string) gethostname());
+        $inspect = runCommand(['docker', 'inspect', $containerName], 10);
+        $decoded = $inspect['ok'] ? json_decode($inspect['stdout'], true) : null;
+        $nets = $decoded[0]['NetworkSettings']['Networks'] ?? [];
+        $ports = $decoded[0]['Config']['ExposedPorts'] ?? [];
+        if ($selfContainer !== '' && is_array($nets) && $nets !== []) {
+            $netName = (string) array_key_first($nets);
+            $netIp = (string) ($nets[$netName]['IPAddress'] ?? '');
+            $internalPort = 0;
+            foreach (array_keys($ports) as $pSpec) {
+                if (preg_match('/^(\d+)\/tcp$/', (string) $pSpec, $pm)) {
+                    $internalPort = (int) $pm[1];
+                    break;
+                }
+            }
+            if ($internalPort <= 0) {
+                foreach (($decoded[0]['NetworkSettings']['Ports'] ?? []) as $pSpec => $bindings) {
+                    if ($bindings && preg_match('/^(\d+)\/tcp$/', (string) $pSpec, $pm)) {
+                        $internalPort = (int) $pm[1];
+                        break;
+                    }
+                }
+            }
+            if ($netName !== '' && $netIp !== '' && $internalPort > 0) {
+                $conn = runCommand(['docker', 'network', 'connect', $netName, $selfContainer], 10);
+                if ($conn['ok']) {
+                    $attachedNetwork = $netName;
+                    $url = "http://{$netIp}:{$internalPort}{$healthPath}";
+                }
+            }
+        }
+    }
+
     $lastStatus = 0;
     $lastReason = 'Connection refused while warming up';
     $consecutiveErrors = 0;
 
-    while (microtime(true) < $deadline) {
-        if (! isContainerRunning($containerName)) {
-            return [
-                'healthy' => false,
-                'status_code' => $lastStatus,
-                'latency_ms' => 0,
-                'reason' => 'Container exited during startup before passing health probe',
-            ];
-        }
-
-        $t0 = microtime(true);
-        $ctx = stream_context_create([
-            'http' => [
-                'method' => 'GET',
-                'timeout' => 2.5,
-                'ignore_errors' => true,
-                'follow_location' => 0,
-                'header' => "User-Agent: DeployPilot-HealthCheck/2.0\r\nConnection: close\r\n",
-            ],
-        ]);
-
-        $body = @file_get_contents($url, false, $ctx);
-        $latencyMs = (int) round((microtime(true) - $t0) * 1000);
-        $headers = $http_response_header ?? [];
-
-        if ($headers !== [] && preg_match('#^HTTP/\S+\s+(\d{3})#', (string) $headers[0], $m)) {
-            $lastStatus = (int) $m[1];
-            // Accept 2xx or 3xx (e.g., WordPress initial /wp-admin/install.php 302 redirect proves PHP + MySQL alive!)
-            if ($lastStatus >= 200 && $lastStatus < 400) {
-                return [
-                    'healthy' => true,
-                    'status_code' => $lastStatus,
-                    'latency_ms' => max(1, $latencyMs),
-                    'reason' => 'OK',
-                ];
-            }
-            $lastReason = "HTTP {$lastStatus} returned from {$healthPath}";
-            $consecutiveErrors++;
-            if ($consecutiveErrors >= 4) {
+    try {
+        while (microtime(true) < $deadline) {
+            if (! isContainerRunning($containerName)) {
                 return [
                     'healthy' => false,
                     'status_code' => $lastStatus,
-                    'latency_ms' => max(1, $latencyMs),
-                    'reason' => "Consistent {$lastReason} ({$consecutiveErrors} consecutive failed probes)",
+                    'latency_ms' => 0,
+                    'reason' => 'Container exited during startup before passing health probe',
                 ];
             }
-        } elseif ($body === false) {
-            $lastReason = 'TCP connection not ready yet';
+
+            $t0 = microtime(true);
+            $ctx = stream_context_create([
+                'http' => [
+                    'method' => 'GET',
+                    'timeout' => 2.5,
+                    'ignore_errors' => true,
+                    'follow_location' => 0,
+                    'header' => "User-Agent: DeployPilot-HealthCheck/2.0\r\nConnection: close\r\n",
+                ],
+            ]);
+
+            $body = @file_get_contents($url, false, $ctx);
+            $latencyMs = (int) round((microtime(true) - $t0) * 1000);
+            $headers = $http_response_header ?? [];
+
+            if ($headers !== [] && preg_match('#^HTTP/\S+\s+(\d{3})#', (string) $headers[0], $m)) {
+                $lastStatus = (int) $m[1];
+                // Accept 2xx or 3xx (e.g., WordPress initial /wp-admin/install.php 302 redirect proves PHP + MySQL alive!)
+                if ($lastStatus >= 200 && $lastStatus < 400) {
+                    return [
+                        'healthy' => true,
+                        'status_code' => $lastStatus,
+                        'latency_ms' => max(1, $latencyMs),
+                        'reason' => 'OK',
+                    ];
+                }
+                $lastReason = "HTTP {$lastStatus} returned from {$healthPath}";
+                $consecutiveErrors++;
+                if ($consecutiveErrors >= 4) {
+                    return [
+                        'healthy' => false,
+                        'status_code' => $lastStatus,
+                        'latency_ms' => max(1, $latencyMs),
+                        'reason' => "Consistent {$lastReason} ({$consecutiveErrors} consecutive failed probes)",
+                    ];
+                }
+            } elseif ($body === false) {
+                $lastReason = 'TCP connection not ready yet';
+            }
+
+            usleep(400000);
         }
 
-        usleep(400000);
+        return [
+            'healthy' => false,
+            'status_code' => $lastStatus,
+            'latency_ms' => 0,
+            'reason' => $lastReason,
+        ];
+    } finally {
+        if ($attachedNetwork !== null && $selfContainer !== '') {
+            runCommand(['docker', 'network', 'disconnect', '-f', $attachedNetwork, $selfContainer], 10);
+        }
     }
-
-    return [
-        'healthy' => false,
-        'status_code' => $lastStatus,
-        'latency_ms' => 0,
-        'reason' => $lastReason,
-    ];
 }
 
 /**
