@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Billing\BillingService;
+use App\Domain\Billing\MoyasarBillingService;
 use App\Domain\Identity\AuthContext;
 use App\Domain\Security\ApiProblemException;
 use App\Http\Controllers\Controller;
@@ -19,6 +20,7 @@ class BillingApiController extends Controller
     public function __construct(
         private readonly ProjectAccessGuard $guard,
         private readonly BillingService $billingService,
+        private readonly MoyasarBillingService $moyasarService,
     ) {}
 
     public function plans(Request $request): JsonResponse
@@ -27,6 +29,7 @@ class BillingApiController extends Controller
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
                 'billing_mode' => config('deploypilot.billing.mode', 'sandbox'),
+                'vat_rate' => config('deploypilot.billing.vat_rate', 0.15),
                 'plans' => Plan::query()->where('is_active', true)->orderBy('price_monthly_sar')->get(),
             ],
         ]);
@@ -45,6 +48,7 @@ class BillingApiController extends Controller
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
                 'billing_mode' => config('deploypilot.billing.mode', 'sandbox'),
+                'vat_rate' => config('deploypilot.billing.vat_rate', 0.15),
                 'subscription' => $tenant->activeSubscription()->with('plan')->first(),
                 'invoices' => $tenant->invoices()->latest()->limit(20)->get(),
                 'payments' => $tenant->payments()->latest()->limit(20)->get(),
@@ -68,10 +72,17 @@ class BillingApiController extends Controller
         $plan = Plan::query()->where('code', $validated['plan_code'])->firstOrFail();
         $invoice = $this->billingService->createCheckoutInvoice($tenant, $plan, $ctx);
 
+        $checkout = null;
+        if (config('deploypilot.billing.mode') === 'moyasar' && $this->moyasarService->isConfigured()) {
+            $callbackUrl = rtrim((string) config('app.url'), '/').'/dashboard?billing=return&invoice='.$invoice->id;
+            $checkout = $this->moyasarService->createHostedInvoice($invoice, $plan, $callbackUrl);
+        }
+
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
-                'invoice' => $invoice,
+                'invoice' => $invoice->fresh(),
+                'checkout' => $checkout,
                 'notice' => 'Service is NOT activated by client redirect. Activation occurs strictly via verified signed webhook.',
             ],
         ], 201);
@@ -106,6 +117,16 @@ class BillingApiController extends Controller
     public function webhook(Request $request, string $provider): JsonResponse
     {
         $rawBody = (string) $request->getContent();
+
+        if ($provider === 'moyasar') {
+            $result = $this->moyasarService->processWebhook($rawBody);
+
+            return response()->json([
+                'request_id' => $request->attributes->get('request_id'),
+                'data' => $result,
+            ]);
+        }
+
         $timestamp = (string) $request->header('X-Webhook-Timestamp', '');
         $signature = (string) $request->header('X-Webhook-Signature', '');
 

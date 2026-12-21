@@ -131,4 +131,14 @@ class WebPortalController extends Controller
     {
         return Inertia::render('AdminConsole');
     }
+
+    public function terms(): Response
+    {
+        return Inertia::render('Terms');
+    }
+
+    public function privacy(): Response
+    {
+        return Inertia::render('Privacy');
+    }
 }
