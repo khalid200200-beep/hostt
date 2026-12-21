@@ -136,6 +136,36 @@ interface AdminOverviewData {
     security_settings: {
         registration_mode: 'public' | 'operator_only';
     };
+    billing_settings: {
+        mode: 'sandbox' | 'paylink' | 'stripe';
+        vat_rate: number;
+        paylink_environment: 'test' | 'production';
+        paylink_base_url: string;
+        paylink_api_id: string;
+        has_paylink_secret_key: boolean;
+        has_paylink_webhook_secret: boolean;
+        webhook_url: string;
+    };
+    mail_settings: {
+        mailer: 'log' | 'smtp';
+        host: string;
+        port: number;
+        scheme: string;
+        username: string;
+        from_address: string;
+        from_name: string;
+        has_password: boolean;
+    };
+    platform_settings: {
+        platform_name: string;
+        apps_domain: string;
+        dns_mode: 'sandbox' | 'native_dns';
+        acme_mode: 'sandbox' | 'webhook';
+        acme_email: string;
+        acme_webhook_url: string;
+        show_sandbox_banner: boolean;
+        has_acme_webhook_secret: boolean;
+    };
     deployment_queue: Array<{ id: string; state: string; provider: string; created_at: string; project?: { name: string } }>;
     audit_logs: Array<{ id: number; action: string; actor_type: string; target_type: string; created_at: string; metadata: Record<string, unknown> }>;
 }
@@ -179,6 +209,35 @@ export default function AdminConsole() {
     // Registration Policy State
     const [regMode, setRegMode] = useState<'public' | 'operator_only'>('operator_only');
 
+    // Billing / Paylink State
+    const [billMode, setBillMode] = useState<'sandbox' | 'paylink' | 'stripe'>('sandbox');
+    const [billVatRate, setBillVatRate] = useState('0.15');
+    const [plEnv, setPlEnv] = useState<'test' | 'production'>('test');
+    const [plBaseUrl, setPlBaseUrl] = useState('');
+    const [plApiId, setPlApiId] = useState('');
+    const [plSecretKey, setPlSecretKey] = useState('');
+    const [plWebhookSecret, setPlWebhookSecret] = useState('');
+
+    // Mail / Resend SMTP State
+    const [mailMailer, setMailMailer] = useState<'log' | 'smtp'>('log');
+    const [mailHost, setMailHost] = useState('smtp.resend.com');
+    const [mailPort, setMailPort] = useState('465');
+    const [mailScheme, setMailScheme] = useState('smtps');
+    const [mailUsername, setMailUsername] = useState('resend');
+    const [mailPassword, setMailPassword] = useState('');
+    const [mailFromAddress, setMailFromAddress] = useState('noreply@app5.autobrowser.si');
+    const [mailFromName, setMailFromName] = useState('DeployPilot');
+
+    // Platform / Domains / ACME State
+    const [platName, setPlatName] = useState('DeployPilot');
+    const [platAppsDomain, setPlatAppsDomain] = useState('apps.app5.autobrowser.si');
+    const [platDnsMode, setPlatDnsMode] = useState<'sandbox' | 'native_dns'>('native_dns');
+    const [platAcmeMode, setPlatAcmeMode] = useState<'sandbox' | 'webhook'>('sandbox');
+    const [platAcmeEmail, setPlatAcmeEmail] = useState('');
+    const [platAcmeWebhookUrl, setPlatAcmeWebhookUrl] = useState('');
+    const [platAcmeWebhookSecret, setPlatAcmeWebhookSecret] = useState('');
+    const [platShowBanner, setPlatShowBanner] = useState(true);
+
     const loadOverview = async () => {
         setLoading(true);
         try {
@@ -192,6 +251,31 @@ export default function AdminConsole() {
             }
             if (d.security_settings) {
                 setRegMode(d.security_settings.registration_mode || 'public');
+            }
+            if (d.billing_settings) {
+                setBillMode(d.billing_settings.mode || 'sandbox');
+                setBillVatRate(String(d.billing_settings.vat_rate ?? 0.15));
+                setPlEnv(d.billing_settings.paylink_environment || 'test');
+                setPlBaseUrl(d.billing_settings.paylink_base_url || '');
+                setPlApiId(d.billing_settings.paylink_api_id || '');
+            }
+            if (d.mail_settings) {
+                setMailMailer(d.mail_settings.mailer || 'log');
+                setMailHost(d.mail_settings.host || 'smtp.resend.com');
+                setMailPort(String(d.mail_settings.port || 465));
+                setMailScheme(d.mail_settings.scheme || 'smtps');
+                setMailUsername(d.mail_settings.username || 'resend');
+                setMailFromAddress(d.mail_settings.from_address || 'noreply@app5.autobrowser.si');
+                setMailFromName(d.mail_settings.from_name || 'DeployPilot');
+            }
+            if (d.platform_settings) {
+                setPlatName(d.platform_settings.platform_name || 'DeployPilot');
+                setPlatAppsDomain(d.platform_settings.apps_domain || 'apps.app5.autobrowser.si');
+                setPlatDnsMode(d.platform_settings.dns_mode || 'native_dns');
+                setPlatAcmeMode(d.platform_settings.acme_mode || 'sandbox');
+                setPlatAcmeEmail(d.platform_settings.acme_email || '');
+                setPlatAcmeWebhookUrl(d.platform_settings.acme_webhook_url || '');
+                setPlatShowBanner(Boolean(d.platform_settings.show_sandbox_banner ?? true));
             }
             const drafts: Record<string, Partial<AdminPlan>> = {};
             for (const p of d.plans || []) {
@@ -306,6 +390,69 @@ export default function AdminConsole() {
             await api.put('/admin/security-settings', { registration_mode: mode });
             setRegMode(mode);
             flashSuccess(isRtl ? 'تم تحديث سياسة التسجيل للمنصة.' : 'Updated platform registration lock policy.');
+            await loadOverview();
+        } catch (err) {
+            setError(extractApiError(err));
+        }
+    };
+
+    const saveBillingSettings = async (e: React.FormEvent) => {
+        e.preventDefault();
+        try {
+            await api.put('/admin/billing-settings', {
+                mode: billMode,
+                vat_rate: Number(billVatRate),
+                paylink_environment: plEnv,
+                paylink_base_url: plBaseUrl || undefined,
+                paylink_api_id: plApiId || undefined,
+                paylink_secret_key: plSecretKey || undefined,
+                paylink_webhook_secret: plWebhookSecret || undefined,
+            });
+            setPlSecretKey('');
+            setPlWebhookSecret('');
+            flashSuccess(isRtl ? 'تم حفظ إعدادات بوابة الدفع بايلينك والضريبة.' : 'Saved Paylink billing & VAT settings.');
+            await loadOverview();
+        } catch (err) {
+            setError(extractApiError(err));
+        }
+    };
+
+    const saveMailSettings = async (e: React.FormEvent) => {
+        e.preventDefault();
+        try {
+            await api.put('/admin/mail-settings', {
+                mailer: mailMailer,
+                host: mailHost,
+                port: Number(mailPort),
+                scheme: mailScheme,
+                username: mailUsername || undefined,
+                password: mailPassword || undefined,
+                from_address: mailFromAddress,
+                from_name: mailFromName,
+            });
+            setMailPassword('');
+            flashSuccess(isRtl ? 'تم حفظ إعدادات البريد الإلكتروني (SMTP / Resend).' : 'Saved email SMTP / Resend settings.');
+            await loadOverview();
+        } catch (err) {
+            setError(extractApiError(err));
+        }
+    };
+
+    const savePlatformSettings = async (e: React.FormEvent) => {
+        e.preventDefault();
+        try {
+            await api.put('/admin/platform-settings', {
+                platform_name: platName,
+                apps_domain: platAppsDomain,
+                dns_mode: platDnsMode,
+                acme_mode: platAcmeMode,
+                acme_email: platAcmeEmail || undefined,
+                acme_webhook_url: platAcmeWebhookUrl || undefined,
+                acme_webhook_secret: platAcmeWebhookSecret || undefined,
+                show_sandbox_banner: platShowBanner,
+            });
+            setPlatAcmeWebhookSecret('');
+            flashSuccess(isRtl ? 'تم حفظ إعدادات المنصة والنطاقات وSSL.' : 'Saved platform, domain & ACME SSL settings.');
             await loadOverview();
         } catch (err) {
             setError(extractApiError(err));
@@ -996,6 +1143,292 @@ export default function AdminConsole() {
                             {/* TAB 6: SETTINGS & AUDIT LOG */}
                             {activeTab === 'settings' && (
                                 <div className="space-y-6">
+                                    {/* Paylink Payment Gateway & VAT */}
+                                    <form onSubmit={saveBillingSettings} className="dp-surface rounded-xl p-6 space-y-4 text-xs">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                                                <CreditCard className="w-4 h-4 text-teal-700" />
+                                                <span>{isRtl ? 'إعدادات بوابة الدفع بايلينك (Paylink.sa) والضريبة' : 'Paylink.sa Payment Gateway & VAT Settings'}</span>
+                                            </h2>
+                                            <span className="px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-mono text-[11px]" dir="ltr">
+                                                Webhook: {data.billing_settings?.webhook_url}
+                                            </span>
+                                        </div>
+                                        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                                            <div>
+                                                <label className="block font-semibold mb-1">{isRtl ? 'وضع الفوترة' : 'Billing Mode'}</label>
+                                                <select
+                                                    value={billMode}
+                                                    onChange={(e) => setBillMode(e.target.value as 'sandbox' | 'paylink' | 'stripe')}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                                                >
+                                                    <option value="sandbox">{isRtl ? 'تجريبي (Sandbox)' : 'Sandbox'}</option>
+                                                    <option value="paylink">{isRtl ? 'بايلينك (Paylink.sa)' : 'Paylink.sa'}</option>
+                                                    <option value="stripe">Stripe</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">{isRtl ? 'بيئة Paylink' : 'Paylink Environment'}</label>
+                                                <select
+                                                    value={plEnv}
+                                                    onChange={(e) => setPlEnv(e.target.value as 'test' | 'production')}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                                                >
+                                                    <option value="test">{isRtl ? 'اختبار (restpilot.paylink.sa)' : 'Test (restpilot)'}</option>
+                                                    <option value="production">{isRtl ? 'إنتاج حي (restapi.paylink.sa)' : 'Production (restapi)'}</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">{isRtl ? 'نسبة الضريبة (0.15 = 15%)' : 'VAT Rate (0.15 = 15%)'}</label>
+                                                <input
+                                                    type="number"
+                                                    step="0.01"
+                                                    min="0"
+                                                    max="1"
+                                                    dir="ltr"
+                                                    value={billVatRate}
+                                                    onChange={(e) => setBillVatRate(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">Paylink API ID</label>
+                                                <input
+                                                    type="text"
+                                                    dir="ltr"
+                                                    placeholder="APP_ID_..."
+                                                    value={plApiId}
+                                                    onChange={(e) => setPlApiId(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="grid sm:grid-cols-3 gap-3">
+                                            <div>
+                                                <label className="block font-semibold mb-1">
+                                                    Paylink Secret Key {data.billing_settings?.has_paylink_secret_key ? '· Stored' : ''}
+                                                </label>
+                                                <input
+                                                    type="password"
+                                                    dir="ltr"
+                                                    placeholder="••••••••"
+                                                    value={plSecretKey}
+                                                    onChange={(e) => setPlSecretKey(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">
+                                                    Webhook Token / Secret {data.billing_settings?.has_paylink_webhook_secret ? '· Stored' : ''}
+                                                </label>
+                                                <input
+                                                    type="password"
+                                                    dir="ltr"
+                                                    placeholder="••••••••"
+                                                    value={plWebhookSecret}
+                                                    onChange={(e) => setPlWebhookSecret(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">{isRtl ? 'رابط API مخصص (اختياري)' : 'Custom Base URL (optional)'}</label>
+                                                <input
+                                                    type="url"
+                                                    dir="ltr"
+                                                    placeholder="https://restapi.paylink.sa"
+                                                    value={plBaseUrl}
+                                                    onChange={(e) => setPlBaseUrl(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                />
+                                            </div>
+                                        </div>
+                                        <button type="submit" className="px-4 py-2 rounded-lg dp-btn-primary font-semibold cursor-pointer">
+                                            {isRtl ? 'حفظ إعدادات بايلينك والضريبة' : 'Save Paylink & VAT Settings'}
+                                        </button>
+                                    </form>
+
+                                    {/* Email (Resend SMTP) & Platform / Domains / ACME */}
+                                    <div className="grid md:grid-cols-2 gap-6">
+                                        <form onSubmit={saveMailSettings} className="dp-surface rounded-xl p-6 space-y-3 text-xs">
+                                            <h2 className="text-base font-bold text-slate-900">
+                                                {isRtl ? 'إعدادات البريد الإلكتروني (Resend / SMTP)' : 'Email Settings (Resend / SMTP)'}
+                                            </h2>
+                                            <div className="grid sm:grid-cols-2 gap-2.5">
+                                                <div>
+                                                    <label className="block font-semibold mb-1">{isRtl ? 'الوضع' : 'Mailer'}</label>
+                                                    <select
+                                                        value={mailMailer}
+                                                        onChange={(e) => setMailMailer(e.target.value as 'log' | 'smtp')}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                                                    >
+                                                        <option value="log">Log Only</option>
+                                                        <option value="smtp">SMTP (Resend / Custom)</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">Host</label>
+                                                    <input
+                                                        type="text"
+                                                        dir="ltr"
+                                                        value={mailHost}
+                                                        onChange={(e) => setMailHost(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">Port</label>
+                                                    <input
+                                                        type="number"
+                                                        dir="ltr"
+                                                        value={mailPort}
+                                                        onChange={(e) => setMailPort(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">Username</label>
+                                                    <input
+                                                        type="text"
+                                                        dir="ltr"
+                                                        value={mailUsername}
+                                                        onChange={(e) => setMailUsername(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">
+                                                        API Key / Password {data.mail_settings?.has_password ? '· Stored' : ''}
+                                                    </label>
+                                                    <input
+                                                        type="password"
+                                                        dir="ltr"
+                                                        placeholder="re_••••••••"
+                                                        value={mailPassword}
+                                                        onChange={(e) => setMailPassword(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">From Address</label>
+                                                    <input
+                                                        type="email"
+                                                        dir="ltr"
+                                                        value={mailFromAddress}
+                                                        onChange={(e) => setMailFromAddress(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">From Name</label>
+                                                <input
+                                                    type="text"
+                                                    value={mailFromName}
+                                                    onChange={(e) => setMailFromName(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                                                />
+                                            </div>
+                                            <button type="submit" className="px-4 py-2 rounded-lg dp-btn-primary font-semibold cursor-pointer">
+                                                {isRtl ? 'حفظ إعدادات البريد' : 'Save Email Settings'}
+                                            </button>
+                                        </form>
+
+                                        <form onSubmit={savePlatformSettings} className="dp-surface rounded-xl p-6 space-y-3 text-xs">
+                                            <h2 className="text-base font-bold text-slate-900">
+                                                {isRtl ? 'إعدادات المنصة والنطاقات وشهادات SSL' : 'Platform Identity, Domains & ACME SSL'}
+                                            </h2>
+                                            <div className="grid sm:grid-cols-2 gap-2.5">
+                                                <div>
+                                                    <label className="block font-semibold mb-1">{isRtl ? 'اسم المنصة' : 'Platform Name'}</label>
+                                                    <input
+                                                        type="text"
+                                                        value={platName}
+                                                        onChange={(e) => setPlatName(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">{isRtl ? 'نطاق التطبيقات' : 'Apps Base Domain'}</label>
+                                                    <input
+                                                        type="text"
+                                                        dir="ltr"
+                                                        value={platAppsDomain}
+                                                        onChange={(e) => setPlatAppsDomain(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">DNS Mode</label>
+                                                    <select
+                                                        value={platDnsMode}
+                                                        onChange={(e) => setPlatDnsMode(e.target.value as 'sandbox' | 'native_dns')}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                                                    >
+                                                        <option value="sandbox">Sandbox</option>
+                                                        <option value="native_dns">Native DNS</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">ACME SSL Mode</label>
+                                                    <select
+                                                        value={platAcmeMode}
+                                                        onChange={(e) => setPlatAcmeMode(e.target.value as 'sandbox' | 'webhook')}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white"
+                                                    >
+                                                        <option value="sandbox">Sandbox</option>
+                                                        <option value="webhook">Webhook</option>
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">ACME Email</label>
+                                                    <input
+                                                        type="email"
+                                                        dir="ltr"
+                                                        value={platAcmeEmail}
+                                                        onChange={(e) => setPlatAcmeEmail(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block font-semibold mb-1">
+                                                        ACME Secret {data.platform_settings?.has_acme_webhook_secret ? '· Stored' : ''}
+                                                    </label>
+                                                    <input
+                                                        type="password"
+                                                        dir="ltr"
+                                                        placeholder="••••••••"
+                                                        value={platAcmeWebhookSecret}
+                                                        onChange={(e) => setPlatAcmeWebhookSecret(e.target.value)}
+                                                        className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold mb-1">ACME Webhook URL</label>
+                                                <input
+                                                    type="url"
+                                                    dir="ltr"
+                                                    value={platAcmeWebhookUrl}
+                                                    onChange={(e) => setPlatAcmeWebhookUrl(e.target.value)}
+                                                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                                                />
+                                            </div>
+                                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={platShowBanner}
+                                                    onChange={(e) => setPlatShowBanner(e.target.checked)}
+                                                />
+                                                <span>{isRtl ? 'إظهار شريط الحالة العلوي (Sandbox Banner)' : 'Show top environment banner'}</span>
+                                            </label>
+                                            <div>
+                                                <button type="submit" className="px-4 py-2 rounded-lg dp-btn-primary font-semibold cursor-pointer">
+                                                    {isRtl ? 'حفظ إعدادات المنصة' : 'Save Platform Settings'}
+                                                </button>
+                                            </div>
+                                        </form>
+                                    </div>
+
                                     <div className="grid md:grid-cols-2 gap-6">
                                         <form onSubmit={saveAiSettings} className="dp-surface rounded-xl p-6 space-y-3 text-xs">
                                             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">

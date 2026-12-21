@@ -32,9 +32,12 @@ class BillingService
             throw new ApiProblemException(422, 'PLAN_INACTIVE', 'Selected plan is not available.');
         }
 
-        $billingMode = (string) config('deploypilot.billing.mode', 'sandbox');
+        $savedBilling = \App\Models\PlatformSetting::getValue('billing_config', []);
+        $billingMode = (string) ($savedBilling['mode'] ?? config('deploypilot.billing.mode', 'sandbox'));
         $isSandbox = $billingMode === 'sandbox';
-        $vatRate = max(0.0, (float) config('deploypilot.billing.vat_rate', 0.15));
+        $vatRate = isset($savedBilling['vat_rate'])
+            ? max(0.0, (float) $savedBilling['vat_rate'])
+            : max(0.0, (float) config('deploypilot.billing.vat_rate', 0.15));
         $netAmount = round((float) $plan->price_monthly_sar, 2);
         $vatAmount = round($netAmount * $vatRate, 2);
         $grossAmount = round($netAmount + $vatAmount, 2);

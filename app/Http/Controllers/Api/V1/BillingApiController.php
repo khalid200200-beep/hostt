@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Domain\Billing\BillingService;
-use App\Domain\Billing\MoyasarBillingService;
+use App\Domain\Billing\PaylinkBillingService;
 use App\Domain\Identity\AuthContext;
 use App\Domain\Security\ApiProblemException;
 use App\Http\Controllers\Controller;
@@ -20,16 +20,18 @@ class BillingApiController extends Controller
     public function __construct(
         private readonly ProjectAccessGuard $guard,
         private readonly BillingService $billingService,
-        private readonly MoyasarBillingService $moyasarService,
+        private readonly PaylinkBillingService $paylinkService,
     ) {}
 
     public function plans(Request $request): JsonResponse
     {
+        $cfg = $this->paylinkService->resolvedConfig();
+
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
-                'billing_mode' => config('deploypilot.billing.mode', 'sandbox'),
-                'vat_rate' => config('deploypilot.billing.vat_rate', 0.15),
+                'billing_mode' => $cfg['mode'],
+                'vat_rate' => $cfg['vat_rate'],
                 'plans' => Plan::query()->where('is_active', true)->orderBy('price_monthly_sar')->get(),
             ],
         ]);
@@ -43,12 +45,13 @@ class BillingApiController extends Controller
         }
 
         $this->guard->assertHumanTenantRole($ctx, $tenant, ['owner', 'admin', 'billing', 'developer', 'viewer']);
+        $cfg = $this->paylinkService->resolvedConfig();
 
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
-                'billing_mode' => config('deploypilot.billing.mode', 'sandbox'),
-                'vat_rate' => config('deploypilot.billing.vat_rate', 0.15),
+                'billing_mode' => $cfg['mode'],
+                'vat_rate' => $cfg['vat_rate'],
                 'subscription' => $tenant->activeSubscription()->with('plan')->first(),
                 'invoices' => $tenant->invoices()->latest()->limit(20)->get(),
                 'payments' => $tenant->payments()->latest()->limit(20)->get(),
@@ -67,15 +70,28 @@ class BillingApiController extends Controller
 
         $validated = $request->validate([
             'plan_code' => ['required', 'string', 'exists:plans,code'],
+            'client_mobile' => ['sometimes', 'nullable', 'string', 'max:20'],
         ]);
 
         $plan = Plan::query()->where('code', $validated['plan_code'])->firstOrFail();
         $invoice = $this->billingService->createCheckoutInvoice($tenant, $plan, $ctx);
 
         $checkout = null;
-        if (config('deploypilot.billing.mode') === 'moyasar' && $this->moyasarService->isConfigured()) {
-            $callbackUrl = rtrim((string) config('app.url'), '/').'/dashboard?billing=return&invoice='.$invoice->id;
-            $checkout = $this->moyasarService->createHostedInvoice($invoice, $plan, $callbackUrl);
+        $cfg = $this->paylinkService->resolvedConfig();
+        if ($cfg['mode'] === 'paylink' && $this->paylinkService->isConfigured()) {
+            $baseAppUrl = rtrim((string) config('app.url'), '/');
+            $callbackUrl = "{$baseAppUrl}/dashboard?billing=return&invoice={$invoice->id}";
+            $cancelUrl = "{$baseAppUrl}/dashboard?billing=cancelled&invoice={$invoice->id}";
+            $user = $ctx->user();
+            $checkout = $this->paylinkService->createHostedInvoice(
+                invoice: $invoice,
+                plan: $plan,
+                callbackUrl: $callbackUrl,
+                cancelUrl: $cancelUrl,
+                clientName: (string) ($user?->name ?? 'Customer'),
+                clientEmail: (string) ($user?->email ?? 'customer@deploypilot.local'),
+                clientMobile: (string) ($validated['client_mobile'] ?? '0500000000'),
+            );
         }
 
         return response()->json([
@@ -83,7 +99,7 @@ class BillingApiController extends Controller
             'data' => [
                 'invoice' => $invoice->fresh(),
                 'checkout' => $checkout,
-                'notice' => 'Service is NOT activated by client redirect. Activation occurs strictly via verified signed webhook.',
+                'notice' => 'Service is NOT activated by client redirect. Activation occurs strictly via verified Paylink webhook.',
             ],
         ], 201);
     }
@@ -118,8 +134,11 @@ class BillingApiController extends Controller
     {
         $rawBody = (string) $request->getContent();
 
-        if ($provider === 'moyasar') {
-            $result = $this->moyasarService->processWebhook($rawBody);
+        if ($provider === 'paylink') {
+            $result = $this->paylinkService->processWebhook(
+                rawBody: $rawBody,
+                authorizationHeader: (string) $request->header('Authorization', ''),
+            );
 
             return response()->json([
                 'request_id' => $request->attributes->get('request_id'),

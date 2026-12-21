@@ -248,17 +248,18 @@ return [
     |--------------------------------------------------------------------------
     */
     'billing' => [
-        'mode' => env('DEPLOYPILOT_BILLING_MODE', 'sandbox'), // 'sandbox' | 'stripe' | 'moyasar'
+        'mode' => env('DEPLOYPILOT_BILLING_MODE', 'sandbox'), // 'sandbox' | 'paylink' | 'stripe'
         'vat_rate' => (float) env('DEPLOYPILOT_VAT_RATE', 0.15),
-        'moyasar' => [
-            'base_url' => env('MOYASAR_BASE_URL', 'https://api.moyasar.com/v1'),
-            'publishable_key' => env('MOYASAR_PUBLISHABLE_KEY', ''),
-            'secret_key' => env('MOYASAR_SECRET_KEY', ''),
+        'paylink' => [
+            'environment' => env('PAYLINK_ENVIRONMENT', 'test'), // 'test' | 'production'
+            'base_url' => env('PAYLINK_BASE_URL', ''),
+            'api_id' => env('PAYLINK_API_ID', ''),
+            'secret_key' => env('PAYLINK_SECRET_KEY', ''),
         ],
         'webhook_secrets' => [
             'sandbox' => env('DEPLOYPILOT_WEBHOOK_SECRET_SANDBOX', 'sandbox_webhook_signing_secret_local_only'),
+            'paylink' => env('PAYLINK_WEBHOOK_SECRET', ''),
             'stripe' => env('STRIPE_WEBHOOK_SECRET', ''),
-            'moyasar' => env('MOYASAR_WEBHOOK_SECRET', ''),
         ],
         'webhook_tolerance_seconds' => 300,
     ],

@@ -126,6 +126,46 @@ class AdminApiController extends Controller
             'revenue_sandbox_sar' => (int) Payment::query()->where('status', 'succeeded')->where('is_sandbox', true)->sum('amount_sar'),
         ];
 
+        $billingSettings = PlatformSetting::getValue('billing_config', [
+            'mode' => config('deploypilot.billing.mode', 'sandbox'),
+            'vat_rate' => config('deploypilot.billing.vat_rate', 0.15),
+            'paylink_environment' => config('deploypilot.billing.paylink.environment', 'test'),
+            'paylink_base_url' => config('deploypilot.billing.paylink.base_url', ''),
+            'paylink_api_id' => config('deploypilot.billing.paylink.api_id', ''),
+        ]);
+        $hasPaylinkSecret = ! empty($billingSettings['encrypted_paylink_secret_key']) || (string) config('deploypilot.billing.paylink.secret_key', '') !== '';
+        $hasPaylinkWebhook = ! empty($billingSettings['encrypted_paylink_webhook_secret']) || (string) config('deploypilot.billing.webhook_secrets.paylink', '') !== '';
+        unset($billingSettings['encrypted_paylink_secret_key'], $billingSettings['encrypted_paylink_webhook_secret']);
+        $billingSettings['has_paylink_secret_key'] = $hasPaylinkSecret;
+        $billingSettings['has_paylink_webhook_secret'] = $hasPaylinkWebhook;
+        $billingSettings['webhook_url'] = rtrim((string) config('app.url'), '/').'/api/v1/billing/webhooks/paylink';
+
+        $mailSettings = PlatformSetting::getValue('mail_config', [
+            'mailer' => config('mail.default', 'log'),
+            'host' => config('mail.mailers.smtp.host', 'smtp.resend.com'),
+            'port' => (int) config('mail.mailers.smtp.port', 465),
+            'scheme' => (string) (config('mail.mailers.smtp.scheme', 'smtps') ?: 'smtps'),
+            'username' => (string) (config('mail.mailers.smtp.username', 'resend') ?: 'resend'),
+            'from_address' => (string) config('mail.from.address', 'noreply@app5.autobrowser.si'),
+            'from_name' => (string) config('mail.from.name', 'DeployPilot'),
+        ]);
+        $hasMailPassword = ! empty($mailSettings['encrypted_password']);
+        unset($mailSettings['encrypted_password']);
+        $mailSettings['has_password'] = $hasMailPassword;
+
+        $platformSettings = PlatformSetting::getValue('platform_config', [
+            'platform_name' => (string) config('app.name', 'DeployPilot'),
+            'apps_domain' => (string) config('deploypilot.apps_base_domain', 'apps.app5.autobrowser.si'),
+            'dns_mode' => (string) config('deploypilot.dns.mode', 'native_dns'),
+            'acme_mode' => (string) config('deploypilot.dns.acme_mode', 'sandbox'),
+            'acme_email' => (string) config('deploypilot.dns.acme_email', ''),
+            'acme_webhook_url' => (string) config('deploypilot.dns.acme_webhook_url', ''),
+            'show_sandbox_banner' => true,
+        ]);
+        $hasAcmeSecret = ! empty($platformSettings['encrypted_acme_webhook_secret']);
+        unset($platformSettings['encrypted_acme_webhook_secret']);
+        $platformSettings['has_acme_webhook_secret'] = $hasAcmeSecret;
+
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => [
@@ -141,6 +181,9 @@ class AdminApiController extends Controller
                 'servers' => $servers,
                 'ai_settings' => $aiSettings,
                 'security_settings' => $securitySettings,
+                'billing_settings' => $billingSettings,
+                'mail_settings' => $mailSettings,
+                'platform_settings' => $platformSettings,
                 'templates' => config('deploypilot.frameworks', []),
                 'audit_logs' => $auditLogs,
             ],
@@ -510,6 +553,186 @@ class AdminApiController extends Controller
         return response()->json([
             'request_id' => $request->attributes->get('request_id'),
             'data' => $user->fresh()->load('currentTenant:id,name,slug,status'),
+        ]);
+    }
+
+    public function updateBillingSettings(Request $request, AuthContext $ctx): JsonResponse
+    {
+        $validated = $request->validate([
+            'mode' => ['required', 'string', 'in:sandbox,paylink,stripe'],
+            'vat_rate' => ['required', 'numeric', 'min:0', 'max:1'],
+            'paylink_environment' => ['required', 'string', 'in:test,production'],
+            'paylink_base_url' => ['sometimes', 'nullable', 'url', 'max:255'],
+            'paylink_api_id' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'paylink_secret_key' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'paylink_webhook_secret' => ['sometimes', 'nullable', 'string', 'max:255'],
+        ]);
+
+        $existing = PlatformSetting::getValue('billing_config', []);
+        $payload = [
+            'mode' => $validated['mode'],
+            'vat_rate' => round((float) $validated['vat_rate'], 4),
+            'paylink_environment' => $validated['paylink_environment'],
+            'paylink_base_url' => $validated['paylink_base_url'] ?? '',
+            'paylink_api_id' => $validated['paylink_api_id'] ?? ($existing['paylink_api_id'] ?? ''),
+            'encrypted_paylink_secret_key' => $existing['encrypted_paylink_secret_key'] ?? null,
+            'encrypted_paylink_webhook_secret' => $existing['encrypted_paylink_webhook_secret'] ?? null,
+        ];
+
+        if (! empty($validated['paylink_secret_key'])) {
+            $payload['encrypted_paylink_secret_key'] = Crypt::encryptString((string) $validated['paylink_secret_key']);
+        }
+        if (! empty($validated['paylink_webhook_secret'])) {
+            $payload['encrypted_paylink_webhook_secret'] = Crypt::encryptString((string) $validated['paylink_webhook_secret']);
+        }
+
+        PlatformSetting::putValue('billing_config', $payload, $ctx->user()?->id);
+
+        $this->auditLogger->record(
+            action: 'admin.billing_settings_updated',
+            targetType: 'platform_setting',
+            targetId: 'billing_config',
+            actorType: 'admin',
+            actorId: $ctx->actorId(),
+            metadata: [
+                'mode' => $payload['mode'],
+                'vat_rate' => $payload['vat_rate'],
+                'paylink_environment' => $payload['paylink_environment'],
+                'has_api_id' => $payload['paylink_api_id'] !== '',
+            ]
+        );
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => [
+                'mode' => $payload['mode'],
+                'vat_rate' => $payload['vat_rate'],
+                'paylink_environment' => $payload['paylink_environment'],
+                'paylink_api_id' => $payload['paylink_api_id'],
+                'has_paylink_secret_key' => ! empty($payload['encrypted_paylink_secret_key']),
+                'has_paylink_webhook_secret' => ! empty($payload['encrypted_paylink_webhook_secret']),
+            ],
+        ]);
+    }
+
+    public function updateMailSettings(Request $request, AuthContext $ctx): JsonResponse
+    {
+        $validated = $request->validate([
+            'mailer' => ['required', 'string', 'in:log,smtp'],
+            'host' => ['required', 'string', 'max:190'],
+            'port' => ['required', 'integer', 'min:1', 'max:65535'],
+            'scheme' => ['sometimes', 'nullable', 'string', 'in:smtps,smtp,tls,ssl'],
+            'username' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'password' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'from_address' => ['required', 'email', 'max:190'],
+            'from_name' => ['required', 'string', 'max:120'],
+        ]);
+
+        $existing = PlatformSetting::getValue('mail_config', []);
+        $payload = [
+            'mailer' => $validated['mailer'],
+            'host' => $validated['host'],
+            'port' => (int) $validated['port'],
+            'scheme' => $validated['scheme'] ?? 'smtps',
+            'username' => $validated['username'] ?? '',
+            'encrypted_password' => $existing['encrypted_password'] ?? null,
+            'from_address' => $validated['from_address'],
+            'from_name' => $validated['from_name'],
+        ];
+
+        if (! empty($validated['password'])) {
+            $payload['encrypted_password'] = Crypt::encryptString((string) $validated['password']);
+        }
+
+        PlatformSetting::putValue('mail_config', $payload, $ctx->user()?->id);
+
+        $this->auditLogger->record(
+            action: 'admin.mail_settings_updated',
+            targetType: 'platform_setting',
+            targetId: 'mail_config',
+            actorType: 'admin',
+            actorId: $ctx->actorId(),
+            metadata: [
+                'mailer' => $payload['mailer'],
+                'host' => $payload['host'],
+                'port' => $payload['port'],
+                'from_address' => $payload['from_address'],
+            ]
+        );
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => [
+                'mailer' => $payload['mailer'],
+                'host' => $payload['host'],
+                'port' => $payload['port'],
+                'scheme' => $payload['scheme'],
+                'username' => $payload['username'],
+                'from_address' => $payload['from_address'],
+                'from_name' => $payload['from_name'],
+                'has_password' => ! empty($payload['encrypted_password']),
+            ],
+        ]);
+    }
+
+    public function updatePlatformSettings(Request $request, AuthContext $ctx): JsonResponse
+    {
+        $validated = $request->validate([
+            'platform_name' => ['required', 'string', 'max:120'],
+            'apps_domain' => ['required', 'string', 'max:190'],
+            'dns_mode' => ['required', 'string', 'in:sandbox,native_dns'],
+            'acme_mode' => ['required', 'string', 'in:sandbox,webhook'],
+            'acme_email' => ['sometimes', 'nullable', 'email', 'max:190'],
+            'acme_webhook_url' => ['sometimes', 'nullable', 'url', 'max:255'],
+            'acme_webhook_secret' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'show_sandbox_banner' => ['sometimes', 'boolean'],
+        ]);
+
+        $existing = PlatformSetting::getValue('platform_config', []);
+        $payload = [
+            'platform_name' => $validated['platform_name'],
+            'apps_domain' => $validated['apps_domain'],
+            'dns_mode' => $validated['dns_mode'],
+            'acme_mode' => $validated['acme_mode'],
+            'acme_email' => $validated['acme_email'] ?? '',
+            'acme_webhook_url' => $validated['acme_webhook_url'] ?? '',
+            'encrypted_acme_webhook_secret' => $existing['encrypted_acme_webhook_secret'] ?? null,
+            'show_sandbox_banner' => (bool) ($validated['show_sandbox_banner'] ?? true),
+        ];
+
+        if (! empty($validated['acme_webhook_secret'])) {
+            $payload['encrypted_acme_webhook_secret'] = Crypt::encryptString((string) $validated['acme_webhook_secret']);
+        }
+
+        PlatformSetting::putValue('platform_config', $payload, $ctx->user()?->id);
+
+        $this->auditLogger->record(
+            action: 'admin.platform_settings_updated',
+            targetType: 'platform_setting',
+            targetId: 'platform_config',
+            actorType: 'admin',
+            actorId: $ctx->actorId(),
+            metadata: [
+                'platform_name' => $payload['platform_name'],
+                'apps_domain' => $payload['apps_domain'],
+                'dns_mode' => $payload['dns_mode'],
+                'acme_mode' => $payload['acme_mode'],
+                'show_sandbox_banner' => $payload['show_sandbox_banner'],
+            ]
+        );
+
+        return response()->json([
+            'request_id' => $request->attributes->get('request_id'),
+            'data' => [
+                'platform_name' => $payload['platform_name'],
+                'apps_domain' => $payload['apps_domain'],
+                'dns_mode' => $payload['dns_mode'],
+                'acme_mode' => $payload['acme_mode'],
+                'acme_email' => $payload['acme_email'],
+                'acme_webhook_url' => $payload['acme_webhook_url'],
+                'show_sandbox_banner' => $payload['show_sandbox_banner'],
+                'has_acme_webhook_secret' => ! empty($payload['encrypted_acme_webhook_secret']),
+            ],
         ]);
     }
 }
