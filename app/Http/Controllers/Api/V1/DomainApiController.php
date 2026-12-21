@@ -81,6 +81,7 @@ class DomainApiController extends Controller
         $hostname = $domain->hostname;
         $project = $domain->project;
         $domain->delete();
+        $this->domainService->syncProjectGatewayConfig($project);
 
         $this->auditLogger->record(
             action: 'domain.removed',
