@@ -28,6 +28,44 @@ class WorkerRpcClient
             'signature' => hash_hmac('sha256', $payloadJson, $secret),
         ], JSON_THROW_ON_ERROR);
 
+        $transport = (string) config('deploypilot.worker.transport', 'local_process');
+        if ($transport === 'remote_mtls') {
+            $endpoint = (string) config('deploypilot.worker.endpoint', '');
+            if ($endpoint === '') {
+                throw new RuntimeException('DEPLOYPILOT_WORKER_ENDPOINT is required when DEPLOYPILOT_WORKER_TRANSPORT=remote_mtls.');
+            }
+
+            $options = ['timeout' => $timeoutSeconds];
+            $caPath = (string) config('deploypilot.worker.tls_ca_path', '');
+            $certPath = (string) config('deploypilot.worker.tls_cert_path', '');
+            $keyPath = (string) config('deploypilot.worker.tls_key_path', '');
+
+            if ($caPath !== '') {
+                $options['verify'] = $caPath;
+            }
+            if ($certPath !== '') {
+                $options['cert'] = $certPath;
+            }
+            if ($keyPath !== '') {
+                $options['ssl_key'] = $keyPath;
+            }
+
+            $response = \Illuminate\Support\Facades\Http::withOptions($options)
+                ->withHeaders(['Content-Type' => 'application/json'])
+                ->withBody($envelope, 'application/json')
+                ->post($endpoint);
+
+            $decoded = $response->json();
+            if (! $response->successful() || ! is_array($decoded) || empty($decoded['ok'])) {
+                $msg = is_array($decoded) && isset($decoded['message'])
+                    ? (string) $decoded['message']
+                    : ('Remote worker request failed: HTTP '.$response->status());
+                throw new RuntimeException(trim($msg));
+            }
+
+            return $decoded;
+        }
+
         $workerScript = base_path('deployment-worker/worker.php');
         $process = new Process(
             [PHP_BINARY, $workerScript],

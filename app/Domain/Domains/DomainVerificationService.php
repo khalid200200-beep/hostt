@@ -19,6 +19,7 @@ class DomainVerificationService
         private readonly UrlSafetyValidator $urlSafetyValidator,
         private readonly DnsTxtResolverInterface $dnsResolver,
         private readonly AuditLogger $auditLogger,
+        private readonly AcmeCertificateServiceInterface $acmeService,
     ) {}
 
     public function registerCustomDomain(Project $project, string $rawHostname, AuthContext $ctx): Domain
@@ -99,11 +100,13 @@ class DomainVerificationService
             );
         }
 
+        $acmeResult = $this->acmeService->issueCertificate($domain->hostname);
+
         $domain->update([
             'verification_status' => 'verified',
-            'ssl_status' => 'active',
+            'ssl_status' => $acmeResult['status'],
             'verified_at' => now(),
-            'ssl_issued_at' => now(),
+            'ssl_issued_at' => $acmeResult['status'] === 'active' ? now() : null,
         ]);
 
         $this->auditLogger->record(
@@ -114,7 +117,12 @@ class DomainVerificationService
             projectId: $domain->project_id,
             actorType: $ctx->actorType(),
             actorId: $ctx->actorId(),
-            metadata: ['hostname' => $domain->hostname, 'ssl_status' => 'active']
+            metadata: [
+                'hostname' => $domain->hostname,
+                'ssl_status' => $acmeResult['status'],
+                'acme_mode' => $acmeResult['mode'],
+                'acme_detail' => $acmeResult['detail'],
+            ]
         );
 
         return $domain->fresh();

@@ -43,6 +43,11 @@ class AppServiceProvider extends ServiceProvider
             \App\Domain\Domains\DnsTxtResolverInterface::class,
             \App\Domain\Domains\ConfigurableDnsTxtResolver::class
         );
+
+        $this->app->bind(
+            \App\Domain\Domains\AcmeCertificateServiceInterface::class,
+            \App\Domain\Domains\ConfigurableAcmeCertificateService::class
+        );
     }
 
     public function boot(): void

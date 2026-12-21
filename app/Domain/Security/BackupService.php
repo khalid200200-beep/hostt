@@ -71,9 +71,23 @@ class BackupService
         $checksum = hash('sha256', $ciphertext);
         $sizeBytes = strlen($ciphertext);
 
+        $primaryDisk = (string) config('deploypilot.backups.primary_disk', 'local');
+        $offsiteDisk = (string) config('deploypilot.backups.offsite_disk', '');
+        $retentionDays = max(1, (int) config('deploypilot.backups.retention_days', 30));
+
         $backupId = (string) Str::uuid();
         $storageKey = "backups/{$project->tenant_id}/{$project->id}/{$backupId}.enc";
-        Storage::disk('local')->put($storageKey, $ciphertext);
+        Storage::disk($primaryDisk)->put($storageKey, $ciphertext);
+
+        $offsiteReplicated = false;
+        if ($offsiteDisk !== '' && $offsiteDisk !== $primaryDisk) {
+            try {
+                Storage::disk($offsiteDisk)->put($storageKey, $ciphertext);
+                $offsiteReplicated = Storage::disk($offsiteDisk)->exists($storageKey);
+            } catch (\Throwable) {
+                $offsiteReplicated = false;
+            }
+        }
 
         $record = new BackupRecord([
             'tenant_id' => $project->tenant_id,
@@ -84,7 +98,7 @@ class BackupService
             'checksum_sha256' => $checksum,
             'size_bytes' => $sizeBytes,
             'status' => 'completed',
-            'retention_until' => now()->addDays(30),
+            'retention_until' => now()->addDays($retentionDays),
         ]);
         $record->id = $backupId;
         $record->save();
@@ -102,6 +116,9 @@ class BackupService
                 'checksum_sha256' => $checksum,
                 'encrypted' => true,
                 'logical_dump_count' => count($realDbDumps),
+                'primary_disk' => $primaryDisk,
+                'offsite_disk' => $offsiteDisk !== '' ? $offsiteDisk : null,
+                'offsite_replicated' => $offsiteReplicated,
             ]
         );
 
@@ -113,12 +130,22 @@ class BackupService
      */
     public function verifyEncryptedBackupRestore(BackupRecord $backup, AuthContext $ctx, bool $applyLiveRestore = false): BackupRecord
     {
-        if (! Storage::disk('local')->exists($backup->storage_location)) {
+        $primaryDisk = (string) config('deploypilot.backups.primary_disk', 'local');
+        $offsiteDisk = (string) config('deploypilot.backups.offsite_disk', '');
+
+        $resolvedDisk = null;
+        if (Storage::disk($primaryDisk)->exists($backup->storage_location)) {
+            $resolvedDisk = $primaryDisk;
+        } elseif ($offsiteDisk !== '' && $offsiteDisk !== $primaryDisk && Storage::disk($offsiteDisk)->exists($backup->storage_location)) {
+            $resolvedDisk = $offsiteDisk;
+        }
+
+        if ($resolvedDisk === null) {
             $backup->update(['status' => 'failed']);
             throw new ApiProblemException(404, 'BACKUP_ARCHIVE_MISSING', 'Encrypted backup archive could not be found.');
         }
 
-        $ciphertext = (string) Storage::disk('local')->get($backup->storage_location);
+        $ciphertext = (string) Storage::disk($resolvedDisk)->get($backup->storage_location);
         $actualChecksum = hash('sha256', $ciphertext);
 
         if (! hash_equals($backup->checksum_sha256, $actualChecksum)) {
@@ -170,7 +197,11 @@ class BackupService
             projectId: $backup->project_id,
             actorType: $ctx->actorType(),
             actorId: $ctx->actorId(),
-            metadata: ['checksum_sha256' => $actualChecksum, 'live_restore' => $applyLiveRestore]
+            metadata: [
+                'checksum_sha256' => $actualChecksum,
+                'live_restore' => $applyLiveRestore,
+                'restored_from_disk' => $resolvedDisk,
+            ]
         );
 
         return $backup->fresh();
