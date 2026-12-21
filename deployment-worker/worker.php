@@ -781,7 +781,7 @@ function probeContainerHttp(string $containerName, int $hostPort, string $health
     if (file_exists('/.dockerenv')) {
         $selfContainer = trim((string) gethostname());
         $inspect = runCommand(['docker', 'inspect', $containerName], 10);
-        $decoded = $inspect['ok'] ? json_decode($inspect['stdout'], true) : null;
+        $decoded = ($inspect['exit_code'] === 0) ? json_decode($inspect['stdout'], true) : null;
         $nets = $decoded[0]['NetworkSettings']['Networks'] ?? [];
         $ports = $decoded[0]['Config']['ExposedPorts'] ?? [];
         if ($selfContainer !== '' && is_array($nets) && $nets !== []) {
@@ -804,7 +804,7 @@ function probeContainerHttp(string $containerName, int $hostPort, string $health
             }
             if ($netName !== '' && $netIp !== '' && $internalPort > 0) {
                 $conn = runCommand(['docker', 'network', 'connect', $netName, $selfContainer], 10);
-                if ($conn['ok']) {
+                if ($conn['exit_code'] === 0) {
                     $attachedNetwork = $netName;
                     $url = "http://{$netIp}:{$internalPort}{$healthPath}";
                 }
