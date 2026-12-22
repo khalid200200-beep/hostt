@@ -59,6 +59,8 @@ jobs:
           npm ci
 
       - name: Frontend Typecheck, Build & Vitest
+        env:
+          LARAVEL_BYPASS_ENV_CHECK: "1"
         run: |
           npm run typecheck
           npm run build
