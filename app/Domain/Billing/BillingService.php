@@ -32,7 +32,15 @@ class BillingService
             throw new ApiProblemException(422, 'PLAN_INACTIVE', 'Selected plan is not available.');
         }
 
-        $isSandbox = config('deploypilot.billing.mode', 'sandbox') === 'sandbox';
+        $savedBilling = \App\Models\PlatformSetting::getValue('billing_config', []);
+        $billingMode = (string) ($savedBilling['mode'] ?? config('deploypilot.billing.mode', 'sandbox'));
+        $isSandbox = $billingMode === 'sandbox';
+        $vatRate = isset($savedBilling['vat_rate'])
+            ? max(0.0, (float) $savedBilling['vat_rate'])
+            : max(0.0, (float) config('deploypilot.billing.vat_rate', 0.15));
+        $netAmount = round((float) $plan->price_monthly_sar, 2);
+        $vatAmount = round($netAmount * $vatRate, 2);
+        $grossAmount = round($netAmount + $vatAmount, 2);
 
         $invoice = Invoice::query()->create([
             'tenant_id' => $tenant->id,
@@ -45,7 +53,14 @@ class BillingService
             'metadata' => [
                 'plan_id' => $plan->id,
                 'plan_code' => $plan->code,
-                'billing_mode' => $isSandbox ? 'sandbox' : 'live',
+                'billing_mode' => $billingMode,
+                'tax_breakdown' => [
+                    'net_amount' => $netAmount,
+                    'vat_rate' => $vatRate,
+                    'vat_amount' => $vatAmount,
+                    'gross_amount' => $grossAmount,
+                    'zatca_ready' => true,
+                ],
             ],
         ]);
 
@@ -56,7 +71,12 @@ class BillingService
             tenantId: $tenant->id,
             actorType: $ctx->actorType(),
             actorId: $ctx->actorId(),
-            metadata: ['plan_code' => $plan->code, 'amount_sar' => $invoice->amount_sar, 'is_sandbox' => $isSandbox]
+            metadata: [
+                'plan_code' => $plan->code,
+                'amount_sar' => $invoice->amount_sar,
+                'billing_mode' => $billingMode,
+                'is_sandbox' => $isSandbox,
+            ]
         );
 
         return $invoice;

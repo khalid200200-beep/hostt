@@ -100,8 +100,13 @@ Route::prefix('v1')->middleware(['throttle:api-v1'])->group(function (): void {
             Route::get('/overview', [AdminApiController::class, 'overview']);
             Route::put('/ai-settings', [AdminApiController::class, 'updateAiSettings']);
             Route::put('/security-settings', [AdminApiController::class, 'updateSecuritySettings']);
+            Route::put('/billing-settings', [AdminApiController::class, 'updateBillingSettings']);
+            Route::put('/mail-settings', [AdminApiController::class, 'updateMailSettings']);
+            Route::put('/platform-settings', [AdminApiController::class, 'updatePlatformSettings']);
             Route::post('/servers', [AdminApiController::class, 'registerServer']);
             Route::post('/servers/{server}/prune-cache', [AdminApiController::class, 'pruneBuildCache']);
+            Route::post('/users', [AdminApiController::class, 'createUser']);
+            Route::put('/users/{user}', [AdminApiController::class, 'updateUser']);
             Route::post('/tenants/{tenant}/suspension', [AdminApiController::class, 'toggleTenantSuspension']);
             Route::post('/projects/{project}/stop-deployments', [AdminApiController::class, 'stopProjectDeployments']);
             Route::put('/servers/{server}/thresholds', [AdminApiController::class, 'updateServerThresholds']);

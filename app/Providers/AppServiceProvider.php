@@ -43,10 +43,19 @@ class AppServiceProvider extends ServiceProvider
             \App\Domain\Domains\DnsTxtResolverInterface::class,
             \App\Domain\Domains\ConfigurableDnsTxtResolver::class
         );
+
+        $this->app->bind(
+            \App\Domain\Domains\AcmeCertificateServiceInterface::class,
+            \App\Domain\Domains\ConfigurableAcmeCertificateService::class
+        );
     }
 
     public function boot(): void
     {
+        if (str_starts_with((string) config('app.url'), 'https://')) {
+            \Illuminate\Support\Facades\URL::forceScheme('https');
+        }
+
         Gate::policy(Project::class, ProjectPolicy::class);
 
         RateLimiter::for('api-v1', function (Request $request) {

@@ -23,6 +23,11 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      DB_HOST: dp-postgres
+      DB_PORT: "5432"
+      REDIS_HOST: dp-redis
+      REDIS_PORT: "6379"
+      PHP_CLI_SERVER_WORKERS: "4"
       DEPLOYPILOT_PROVIDER: real_docker
       DEPLOYPILOT_MAX_CONCURRENT_BUILDS: "1"
       DEPLOYPILOT_MIN_MEM_AVAILABLE_MB: "3072"
@@ -30,7 +35,7 @@ services:
     ports:
       - "127.0.0.1:${DEPLOYPILOT_LOOPBACK_PORT:-18080}:8080"
     volumes:
-      - dp_storage_data:/var/www/html/storage
+      - dp_storage_data:/var/www/deploypilot/storage
       - dp_gateway_configs:/opt/deploypilot/gateway-configs
     depends_on:
       dp-postgres:
@@ -58,10 +63,14 @@ services:
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
+      DB_HOST: dp-postgres
+      DB_PORT: "5432"
+      REDIS_HOST: dp-redis
+      REDIS_PORT: "6379"
       DEPLOYPILOT_PROVIDER: real_docker
       DEPLOYPILOT_MAX_CONCURRENT_BUILDS: "1"
     volumes:
-      - dp_storage_data:/var/www/html/storage
+      - dp_storage_data:/var/www/deploypilot/storage
       - dp_gateway_configs:/opt/deploypilot/gateway-configs
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:

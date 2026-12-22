@@ -19,6 +19,7 @@ class DomainVerificationService
         private readonly UrlSafetyValidator $urlSafetyValidator,
         private readonly DnsTxtResolverInterface $dnsResolver,
         private readonly AuditLogger $auditLogger,
+        private readonly AcmeCertificateServiceInterface $acmeService,
     ) {}
 
     public function registerCustomDomain(Project $project, string $rawHostname, AuthContext $ctx): Domain
@@ -99,12 +100,19 @@ class DomainVerificationService
             );
         }
 
+        $acmeResult = $this->acmeService->issueCertificate($domain->hostname);
+
         $domain->update([
             'verification_status' => 'verified',
-            'ssl_status' => 'active',
+            'ssl_status' => $acmeResult['status'],
             'verified_at' => now(),
-            'ssl_issued_at' => now(),
+            'ssl_issued_at' => $acmeResult['status'] === 'active' ? now() : null,
         ]);
+
+        $project = $domain->project;
+        if ($project) {
+            $this->syncProjectGatewayConfig($project);
+        }
 
         $this->auditLogger->record(
             action: 'domain.verified',
@@ -114,9 +122,94 @@ class DomainVerificationService
             projectId: $domain->project_id,
             actorType: $ctx->actorType(),
             actorId: $ctx->actorId(),
-            metadata: ['hostname' => $domain->hostname, 'ssl_status' => 'active']
+            metadata: [
+                'hostname' => $domain->hostname,
+                'ssl_status' => $acmeResult['status'],
+                'acme_mode' => $acmeResult['mode'],
+                'acme_detail' => $acmeResult['detail'],
+            ]
         );
 
         return $domain->fresh();
+    }
+
+    /**
+     * Rewrite storage/app/gateway-configs/{project_id}.conf with the project's platform subdomain
+     * and all verified custom domains so the host Nginx sync timer binds them and issues SSL automatically.
+     */
+    public function syncProjectGatewayConfig(Project $project): bool
+    {
+        $sitesDir = rtrim((string) config('deploypilot.worker.nginx_sites_dir', storage_path('app/gateway-configs')), '/');
+        if (! is_dir($sitesDir)) {
+            @mkdir($sitesDir, 0750, true);
+        }
+
+        $confPath = "{$sitesDir}/{$project->id}.conf";
+        $upstreamPort = 0;
+
+        $project->loadMissing(['currentRelease', 'domains']);
+        if ($project->currentRelease && ! empty($project->currentRelease->upstream_port)) {
+            $upstreamPort = (int) $project->currentRelease->upstream_port;
+        }
+
+        if ($upstreamPort <= 0 && is_file($confPath)) {
+            $existing = (string) @file_get_contents($confPath);
+            if (preg_match('/proxy_pass\s+http:\/\/127\.0\.0\.1:(\d+)/', $existing, $m)) {
+                $upstreamPort = (int) $m[1];
+            }
+        }
+
+        if ($upstreamPort <= 0) {
+            return false;
+        }
+
+        $hostnames = [];
+        if ($project->subdomain) {
+            $hostnames[] = strtolower(trim($project->subdomain));
+        }
+
+        foreach ($project->domains as $d) {
+            if ($d->type === 'platform_subdomain' || $d->verification_status === 'verified') {
+                $host = strtolower(trim((string) $d->hostname));
+                if ($host !== '' && preg_match('/^[a-z0-9][a-z0-9.-]{1,251}[a-z0-9]$/', $host)) {
+                    $hostnames[] = $host;
+                }
+            }
+        }
+
+        $hostnames = array_values(array_unique($hostnames));
+        if ($hostnames === []) {
+            return false;
+        }
+
+        $serverNames = implode(' ', $hostnames);
+        $content = <<<NGINX
+# Managed by DeployPilot Restricted Gateway Worker — DO NOT EDIT WITH AI
+# Project: {$project->id} | Synced: {$serverNames}
+server {
+    listen 80;
+    server_name {$serverNames};
+
+    location / {
+        proxy_pass http://127.0.0.1:{$upstreamPort};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 60s;
+        client_max_body_size 50m;
+    }
+}
+NGINX;
+
+        $tmpPath = "{$confPath}.tmp";
+        file_put_contents($tmpPath, $content."\n");
+        @chmod($tmpPath, 0644);
+        rename($tmpPath, $confPath);
+
+        return true;
     }
 }

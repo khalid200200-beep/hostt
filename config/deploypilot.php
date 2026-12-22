@@ -244,13 +244,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Billing Sandbox & Signed Webhooks
+    | Billing (Sandbox / Stripe / Moyasar) & Signed Webhooks
     |--------------------------------------------------------------------------
     */
     'billing' => [
-        'mode' => env('DEPLOYPILOT_BILLING_MODE', 'sandbox'),
+        'mode' => env('DEPLOYPILOT_BILLING_MODE', 'sandbox'), // 'sandbox' | 'paylink' | 'stripe'
+        'vat_rate' => (float) env('DEPLOYPILOT_VAT_RATE', 0.15),
+        'paylink' => [
+            'environment' => env('PAYLINK_ENVIRONMENT', 'test'), // 'test' | 'production'
+            'base_url' => env('PAYLINK_BASE_URL', ''),
+            'api_id' => env('PAYLINK_API_ID', ''),
+            'secret_key' => env('PAYLINK_SECRET_KEY', ''),
+        ],
         'webhook_secrets' => [
             'sandbox' => env('DEPLOYPILOT_WEBHOOK_SECRET_SANDBOX', 'sandbox_webhook_signing_secret_local_only'),
+            'paylink' => env('PAYLINK_WEBHOOK_SECRET', ''),
+            'stripe' => env('STRIPE_WEBHOOK_SECRET', ''),
         ],
         'webhook_tolerance_seconds' => 300,
     ],
@@ -258,9 +267,29 @@ return [
     'dns' => [
         'mode' => env('DEPLOYPILOT_DNS_MODE', 'sandbox'), // 'sandbox' | 'native_dns'
         'txt_prefix' => '_deploypilot-challenge',
+        'acme_mode' => env('DEPLOYPILOT_ACME_MODE', 'sandbox'), // 'sandbox' | 'webhook'
+        'acme_email' => env('DEPLOYPILOT_ACME_EMAIL', ''),
+        'acme_webhook_url' => env('DEPLOYPILOT_ACME_WEBHOOK_URL', ''),
+        'acme_webhook_secret' => env('DEPLOYPILOT_ACME_WEBHOOK_SECRET', ''),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Encrypted Backups & Off-site Replication (S3 / R2 / B2)
+    |--------------------------------------------------------------------------
+    */
+    'backups' => [
+        'primary_disk' => env('DEPLOYPILOT_BACKUP_DISK', 'local'),
+        'offsite_disk' => env('DEPLOYPILOT_BACKUP_OFFSITE_DISK', ''),
+        'retention_days' => (int) env('DEPLOYPILOT_BACKUP_RETENTION_DAYS', 30),
     ],
 
     'worker' => [
+        'transport' => env('DEPLOYPILOT_WORKER_TRANSPORT', 'local_process'), // 'local_process' | 'remote_mtls'
+        'endpoint' => env('DEPLOYPILOT_WORKER_ENDPOINT', ''),
+        'tls_ca_path' => env('DEPLOYPILOT_WORKER_TLS_CA', ''),
+        'tls_cert_path' => env('DEPLOYPILOT_WORKER_TLS_CERT', ''),
+        'tls_key_path' => env('DEPLOYPILOT_WORKER_TLS_KEY', ''),
         'shared_hmac_secret' => env('DEPLOYPILOT_WORKER_HMAC_SECRET', 'worker_hmac_local_dev_placeholder'),
         'work_dir' => env('DEPLOYPILOT_WORKER_DIR', storage_path('app/worker-sandbox')),
         'nginx_sites_dir' => env('DEPLOYPILOT_NGINX_SITES_DIR', storage_path('app/gateway-configs')),

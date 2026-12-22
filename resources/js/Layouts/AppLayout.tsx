@@ -207,9 +207,15 @@ export function AppLayout({ children }: AppLayoutProps) {
             <footer className="bg-white border-t border-slate-200 py-6 px-4 text-xs text-slate-500 mt-12">
                 <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
                     <span>
-                        DeployPilot MVP — {isRtl ? 'اسم مؤقت لمشروع مستقل قيد التطوير المحلي' : 'Provisional name · Standalone local repository'}
+                        © 2026 DeployPilot — {isRtl ? 'منصة الاستضافة الذكية لمبرمجي الذكاء الاصطناعي' : 'Smart Hosting Platform for AI Developers'}
                     </span>
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-4">
+                        <Link href="/terms" className="hover:text-teal-700 underline">
+                            {isRtl ? 'الشروط والأحكام' : 'Terms'}
+                        </Link>
+                        <Link href="/privacy" className="hover:text-teal-700 underline">
+                            {isRtl ? 'سياسة الخصوصية' : 'Privacy'}
+                        </Link>
                         <a href="/contracts/openapi.yaml" target="_blank" rel="noreferrer" className="hover:text-teal-700 underline">
                             OpenAPI 3.1 YAML
                         </a>

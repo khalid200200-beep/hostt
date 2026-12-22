@@ -18,7 +18,8 @@ class ConfigurableDnsTxtResolver implements DnsTxtResolverInterface
 
     public function resolveTxtRecords(string $recordName): array
     {
-        $mode = (string) config('deploypilot.dns.mode', 'sandbox');
+        $platformCfg = \App\Models\PlatformSetting::getValue('platform_config', []);
+        $mode = (string) ($platformCfg['dns_mode'] ?? config('deploypilot.dns.mode', 'sandbox'));
         $normalized = strtolower(rtrim($recordName, '.'));
 
         if ($mode === 'sandbox') {

@@ -10,7 +10,7 @@ COPY vite.config.ts tsconfig.json ./
 RUN npx vite build
 
 FROM php:8.3-cli-alpine
-RUN apk add --no-cache libpq-dev libzip-dev icu-dev oniguruma-dev $PHPIZE_DEPS \
+RUN apk add --no-cache libpq-dev libzip-dev icu-dev oniguruma-dev docker-cli $PHPIZE_DEPS \
     && docker-php-ext-install pdo_pgsql pgsql zip intl bcmath pcntl posix opcache \
     && pecl install redis \
     && docker-php-ext-enable redis \

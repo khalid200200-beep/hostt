@@ -980,12 +980,27 @@ export default function ProjectShow({
                                     </div>
                                     {dom.type === 'custom_domain' && dom.verification_status !== 'verified' && (
                                         <div className="rounded bg-slate-50 border border-slate-200 p-3 space-y-2">
-                                            <div dir="ltr" className="font-mono text-[11px]">
-                                                TXT: <strong>{dom.txt_record_name}</strong> = <strong>{dom.verification_token}</strong>
+                                            <div className="text-[11px] text-slate-600">
+                                                {isRtl
+                                                    ? 'أضف السجلّين التاليين عند مزوّد الدومين (Cloudflare / Namecheap / GoDaddy) ثم اضغط «تحقق وربط»:'
+                                                    : 'Add both DNS records at your domain registrar, then click Verify & Connect:'}
                                             </div>
-                                            <div className="flex gap-2">
+                                            <div dir="ltr" className="font-mono text-[11px] bg-white border border-slate-200 rounded p-2 space-y-1">
+                                                <div>
+                                                    <span className="text-teal-700 font-bold">A</span> · <strong>{dom.hostname}</strong> → <strong>94.72.98.0</strong>
+                                                </div>
+                                                <div>
+                                                    <span className="text-teal-700 font-bold">TXT</span> · <strong>{dom.txt_record_name}</strong> → <strong>{dom.verification_token}</strong>
+                                                </div>
+                                            </div>
+                                            <div className="text-[10px] text-emerald-700">
+                                                {isRtl
+                                                    ? 'بعد التحقق، يتم ربط الدومين بـ Nginx وإصدار شهادة HTTPS تلقائياً خلال 30–60 ثانية.'
+                                                    : 'Once verified, Nginx routing and Let’s Encrypt HTTPS SSL are provisioned automatically within 30–60s.'}
+                                            </div>
+                                            <div className="flex flex-wrap gap-2">
                                                 <button type="button" onClick={() => handleVerifyDomain(dom.id, false)} className="px-3 py-1 rounded dp-btn-primary cursor-pointer">
-                                                    Verify DNS
+                                                    {isRtl ? 'تحقق وربط الدومين' : 'Verify DNS & Connect'}
                                                 </button>
                                                 {props.platform?.dns_mode === 'sandbox' && (
                                                     <button type="button" onClick={() => handleVerifyDomain(dom.id, true)} className="px-3 py-1 rounded bg-amber-700 text-white cursor-pointer">

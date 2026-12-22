@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Route;
 // Public Marketing, Contract Docs & Preference Toggle
 Route::get('/', [WebPortalController::class, 'landing'])->name('landing');
 Route::get('/docs/openapi', [WebPortalController::class, 'docs'])->name('docs.openapi');
+Route::get('/terms', [WebPortalController::class, 'terms'])->name('terms');
+Route::get('/privacy', [WebPortalController::class, 'privacy'])->name('privacy');
 Route::get('/contracts/openapi.yaml', [WebPortalController::class, 'rawOpenApi']);
 Route::get('/contracts/manifest.schema.json', [WebPortalController::class, 'rawManifestSchema']);
 Route::patch('/preferences', [WebAuthController::class, 'updatePreferences'])->name('preferences.update');
